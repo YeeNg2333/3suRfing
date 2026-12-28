@@ -3,3 +3,9 @@ name = "ocr"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+serde_json.workspace = true
+tract-onnx = "0.23.12"
+image = { version = "0.25.1", default-features = false, features = ["png", "jpeg", "gif", "bmp"] }
