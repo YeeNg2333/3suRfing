@@ -1,0 +1,57 @@
+# 开发与发布指南
+
+## Workspace 结构
+
+- `crates/core-auth` — 认证协议、加解密、门户探测、教师端 AJAX 与看门狗（无 UI 依赖）
+- `crates/ocr` — 内嵌 `common_old.onnx` 的离线验证码推理（`tract-onnx` + `image`）
+- `crates/app` — GPUI 原生桌面界面、Tokio 后台运行时桥接、托盘图标与平台边界（`platform/`）
+
+## 常用命令
+
+```bash
+# 代码格式与静态检查
+cargo fmt --check
+cargo clippy --workspace --all-targets -- -D warnings
+
+# 全量单元测试（含本地 Mock HTTP 服务器与机器码读取测试）
+cargo test --workspace
+
+# CLI 冒烟测试（无 GUI）
+cargo run -p core-auth --example cli_smoke -- --help
+```
+
+## 打包
+
+### macOS arm64
+
+在仅安装 Command Line Tools（无完整 Xcode `xcrun metal`）的环境中，依赖 `crates/app/Cargo.toml` 已开启的 `gpui_platform` `features = ["font-kit", "runtime_shaders"]`。
+
+```bash
+cargo build -p app --release
+bash scripts/bundle_macos.sh release
+otool -L target/release/3suRfing.app/Contents/MacOS/3suRfing
+```
+
+产物位于 `target/release/3suRfing.app`，确认 `otool -L` 输出仅包含 `/System/Library/Frameworks/*` 与 `/usr/lib/*`。
+
+### Windows x86_64
+
+单文件可执行产物通过 `assets/windows/app.rc` 与 `crates/app/build.rs`（`embed-resource`）内嵌 `assets/yish.ico`，由 GitHub Actions `windows-latest` 构建并用 `dumpbin /dependents` 校验未链接 `onnxruntime`、`libssl`/`libcrypto`、`wintun`、`msvcp`、`qt`、`webview2loader` 等禁用运行时 DLL。
+
+## 调试与日志收集
+
+- 界面「运行日志」栏右上角点击「复制日志」，可复制内存中全部运行日志（上限 1000 行）。
+- 磁盘日志自动写入配置目录下的 `3surfing.log`（格式 `[YYYY-MM-DD HH:MM:SS] <消息>`，超过 1 MiB 自动轮转为 `3surfing.log.old`）：
+  - macOS：`~/Library/Application Support/3suRfing/3surfing.log`
+  - Windows：`%LOCALAPPDATA%\3suRfing\3surfing.log`
+- 排查门户探测失败时重点关注以下日志前缀：
+  - `[诊断] 本机出口 IP（→门户 125.88.59.131）...`：核对是否与当前校园网 IP 一致。
+  - `[诊断] DNS <host> -> [...]`：若出现 `198.18.0.0/15`，通常是 Clash/代理/TUN 的 fake-ip。
+  - `[探测] 响应 ... -> HTTP <status>, location=...`：查看是否触发重定向或返回 204/公网直通页。
+
+## CI 与 Release 发布
+
+- 工作流文件：[.github/workflows/release.yml](../.github/workflows/release.yml)
+- 触发条件：任意 PR、`workflow_dispatch`，以及推送 `v*` 标签。
+- 仓库使用 SHA-256 对象格式，CI 必须使用 `actions/checkout@v7`。
+- 推送 `v*` 标签后，CI 自动构建并上传 `3suRfing-macos-arm64.zip` 与 `3suRfing-windows-x86_64.zip` 至对应 GitHub Release。
