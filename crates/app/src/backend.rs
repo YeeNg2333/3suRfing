@@ -488,22 +488,23 @@ async fn backend_loop(
                 }
                 #[cfg(windows)]
                 {
-                    async fn wait_opt<T, F>(opt: &mut Option<T>, recv: impl FnOnce(&mut T) -> F)
-                    where
-                        F: std::future::Future,
-                    {
-                        if let Some(sig) = opt {
-                            recv(sig).await;
-                        } else {
-                            std::future::pending::<()>().await;
-                        }
+                    macro_rules! recv_opt {
+                        ($sig:expr) => {
+                            async {
+                                if let Some(sig) = &mut $sig {
+                                    sig.recv().await;
+                                } else {
+                                    std::future::pending::<()>().await;
+                                }
+                            }
+                        };
                     }
 
                     tokio::select! {
-                        _ = wait_opt(&mut win_ctrl_c, |s| s.recv()) => {}
-                        _ = wait_opt(&mut win_ctrl_close, |s| s.recv()) => {}
-                        _ = wait_opt(&mut win_ctrl_shutdown, |s| s.recv()) => {}
-                        _ = wait_opt(&mut win_ctrl_logoff, |s| s.recv()) => {}
+                        _ = recv_opt!(win_ctrl_c) => {}
+                        _ = recv_opt!(win_ctrl_close) => {}
+                        _ = recv_opt!(win_ctrl_shutdown) => {}
+                        _ = recv_opt!(win_ctrl_logoff) => {}
                     }
                 }
                 #[cfg(not(any(unix, windows)))]
