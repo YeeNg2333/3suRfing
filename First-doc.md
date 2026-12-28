@@ -1,147 +1,155 @@
-# InterKnot_Auth 纯血 Rust 重构计划（pstack 规范版）
+# 3suRfing 纯 Rust 重构计划（macOS 优先版）
 
-> **适配环境**：Google Antigravity + `pstack`（入口：`/poteto-mode` 或 `/pstack:poteto-mode`）\
-> **执行原则**：Go deep first；1 Task = 1 Atomic Commit；严禁“假完成”，每步必须产出可复现的机械验证证据。
+> 适配环境为 Google Antigravity 加 `pstack`（入口 `/poteto-mode`）。
+> 执行原则是先验证高风险原型，再按任务栈推进，每条任务对应一次原子 Git Commit，并附带可复现的验证输出。
+> 本地与远端 Git 仓库均使用 `sha256` 对象格式，不要重建 `.git`。
 
 ---
 
-## 0. 决策日志与参考基线（Decision Log & References）
+## 0. 决策日志与参考基线
 
 ### 架构决策摘要
 
-* **放弃 Python + Nuitka / PySide6**：规避 CI 编译耗时过长、UPX 破坏 Qt 插件及运行时体积臃肿问题。
-* **放弃 Tauri v2 / Sidecar**：彻底剔除 WebView2、前端构建链、JRE 与外部 `.exe` 子进程。
-* **GUI 选用 GPUI**：采用 Zed 团队开源的纯 Rust GPU 加速 UI 框架（Windows 原生 DirectX/Direct2D 渲染），兼顾纯血 Rust 与现代桌面级交互质感。
-* **剔除 EasyTier（ET）及本地 WebUI（`:50000`）**：砍掉唯一的外部驱动依赖 `wintun.dll`，实现 100% 纯血 Rust 单文件绿色运行。
+* **项目与产物定名为 `3suRfing`**：目标产物是 macOS arm64 原生应用包 `3suRfing.app`，零外部 dylib、JRE、WebView 或子进程依赖。
+* **macOS 优先与跨平台边界**：优先在 macOS Metal 上用 `gpui` 跑通完整开发与实机验收。系统相关逻辑统一收口到 `crates/app/src/platform/` 边界，后续增加 Windows 支持时不需要改动 `core-auth` 和 `ocr`。
+* **单账号聚焦，砍掉多拨**：按用户要求移除多拨（多账号并发 `JoinSet` 与多 IP 源地址绑定），同时继续剔除 EasyTier 隧道、`wintun.dll` 与本地 WebUI（`:50000`）。
+* **纯 Rust 协议与推理**：放弃 Python/Nuitka/PySide6 与 Tauri/Sidecar，全部网络、加解密、离线 OCR 与原生 UI 使用纯 Rust crate 实现。
 
-### 参考仓库与只读边界（Reference Baseline）
+### 参考仓库与只读边界
 
 | 仓库 | 地址 | 协议 | 角色与允许的参考范围 |
 | :--- | :--- | :--- | :--- |
-| **InterKnot_Auth** | `https://github.com/Yish1/InterKnot_Auth` | GPL-3.0 | **业务与资产基线**：提取 `yish.ico`、`ddddocr` 的 `.onnx` 模型与字符集；对齐学生/教师端登录、指定 IP、一键多拨、看门狗、机器码加密与托盘行为。 |
-| **ESurfingClient-CVersion** | `https://github.com/BadGhost520/ESurfingClient-CVersion` | Apache-2.0 | **协议蓝本（仅作文档阅读）**：重点参考 `esurfingclient/app/src/cipher/`（硬编码 key/iv）与 `dialer/`（含 2026 最新网关修复与故障转移逻辑）。 |
+| **InterKnot_Auth** | `https://github.com/Yish1/InterKnot_Auth` | GPL-3.0 | 业务与资产基线。提取 `yish.ico` 与 `ddddocr/common_old.onnx` 模型及字符集，对齐教师端门户 AJAX 登录（RSA PKCS#1 v1.5 + 验证码）、指定 IP、看门狗、机器码加密与托盘退出行为。 |
+| **ESurfingClient-CVersion** | `https://github.com/BadGhost520/ESurfingClient-CVersion` | Apache-2.0 | 协议蓝本（只读参考）。对齐 `cipher/` 下的密钥与算法、`dialer/` 下的 Portal 探测、EConfig 解析、故障转移、ZSM 动态算法轮换、单调时钟心跳与异常恢复登出逻辑。 |
+
+### 已核实的双认证协议摘要
+
+1. **学生端 CCTP XML 协议（默认 macOS 通道 `chn = 5`）**
+   * `User-Agent` 为 `CCTP/macdy/5019`，`ostag` 为 `macOS,14.4`。
+   * `init_session` 向 `ticket.cgi` 发送空 POST 请求体 `""`，解析以 `001` 开头的二进制 ZSM 响应，提取 36 位 UUID `Algo-ID`。
+   * macOS 通道的 6 个 `Algo-ID` 只涉及 3 种算法：`double AES-128-CBC`（转置密钥调度、16 字节 IV 前缀、零填充）、`double AES-128-ECB`（转置密钥调度、零填充）和 `Triple modified-TEA ECB`（`TEA_DELTA = 0x61C88647`、零填充）。
+   * 每次 POST 携带 `CDC-Checksum`（密文的小写 MD5 十六进制）、`User-Agent`、`Client-ID`、`Algo-ID`，以及从门户响应头捕获的 `CDC-SchoolId`、`CDC-Domain`、`CDC-Area`。
+   * 默认认证服务器为 `14.146.227.141:7001` 和 `121.8.177.212:7001`，同时从门户 `<!--//config.campus.js.chinatelecom.com ... //-->` 的 EConfig 与登录响应的 `keep-url`/`term-url` 吸收集群节点用于故障转移。
+   * 完整生命周期为：探测重定向地址 -> 解析门户 EConfig -> `init_session`（ZSM）-> `ticket.cgi`（处理 `Error-Code: 200` 的 ZSM 轮换）-> `auth.cgi` -> `keep.cgi`（单调时钟计时）-> `term.cgi`（并持久化崩溃恢复 `logout_state`）。
+2. **教师端 Web Portal AJAX 协议（账号以 `t` 开头或手动切换教师模式）**
+   * 不走 CCTP XML 或 ZSM。
+   * 流程为：同一 Cookie 会话 GET `http://{esurfingurl}/qs/index_gz.jsp?wlanacip={wlanacip}&wlanuserip={wlanuserip}` -> 正则匹配 `/common/image_code\.jsp\?time=\d+` 下载验证码 -> 本地 `ddddocr` 推理（灰度化、阈值 128 二值化、3x3 中值滤波、去除标点）-> 将紧凑 JSON `{"userName":...,"password":...,"rand":...}` 用硬编码 1024 位 RSA 公钥做 PKCS#1 v1.5 加密并转十六进制 -> POST 表单 `loginKey`、`wlanuserip`、`wlanacip` 至 `/ajax/login`，校验 `resultCode` 为 `"0"` 或 `"13002000"` 并保存 `signature` Cookie。
+   * 下线向 `/ajax/logout` POST `wlanuserip={...}&wlanacip={...}`，携带 Cookie `signature={...}; loginUser={...}`。
 
 ---
 
-## 1. 目标与明确非目标（Goals & Non-Goals）
+## 1. 目标与明确非目标
 
-### 目标（Goals）
+### 目标
 
-1. 产出单一独立文件 `InterKnot_Auth.exe`（Windows x64，零外部 DLL/JRE 依赖）。
-2. 纯 Rust 实现天翼校园网（ESurfing）学生端与教师端认证、心跳保活、优雅下线及服务器故障转移。
-3. 纯 Rust 实现离线验证码识别（`tract-onnx` + `image`，模型通过 `include_bytes!` 内嵌）。
-4. 纯 Rust 原生 GUI（**GPUI**，可选搭配 `gpui-component`）+ 看门狗 + 并发多拨 + 原生 Win32 计划任务自启与机器码加密存储。
-5. 配置 GitHub Actions（`windows-latest`）在推送 `v*` 标签时自动编译并发布单文件 Release。
+1. 产出 macOS arm64 原生应用包 `3suRfing.app`（零外部 dylib、JRE、WebView 或子进程依赖）。
+2. 纯 Rust 实现天翼校园网学生端 CCTP XML 认证、心跳保活、故障转移、崩溃恢复登出与优雅下线。
+3. 纯 Rust 实现教师端 Web Portal AJAX 认证（RSA PKCS#1 v1.5 + Cookie 会话）与指定 `wlanuserip`。
+4. 纯 Rust 实现离线验证码识别（`tract-onnx` + `image`，通过 `include_bytes!` 内嵌模型与字符集）。
+5. 纯 Rust 原生界面（`gpui` Metal 渲染）、状态栏托盘（`tray-icon`）、单账号断网看门狗、`IOPlatformUUID` 派生密钥的 `aes-gcm` 配置加密，以及 `~/Library/LaunchAgents/` 开机自启。
+6. 配置 GitHub Actions（`macos-latest`）在推送 `v*` 标签时自动编译并发布 `3suRfing-macos-arm64.zip` 或 `.dmg` Release。
 
-### 非目标（Non-Goals — 严禁越界实现）
+### 非目标
 
+* **禁止**实现多拨、多账号并发拨号（`JoinSet`）或多 IP 源地址绑定。
 * **禁止**实现 EasyTier 隧道、虚拟网卡或本地 WebUI（`:50000`）。
-* **禁止**使用 `cc` crate 静态/动态链接 `ESurfingClient-CVersion` 的 C 代码，**禁止**将其作为 Sidecar 子进程调用。
-* **禁止**引入 `ort`（依赖 C++ `onnxruntime.dll`）或 OpenSSL（`reqwest` 必须关闭默认特性并强制 `rustls-tls`）。
-* **禁止**调用外部 `cmd.exe`、`powershell.exe`、`schtasks.exe`（严禁黑框闪现，系统操作必须走 `windows` crate 原生 API）。
-* **禁止**引入任何前端框架（HTML/CSS/JS/WebView）。
+* **禁止**使用 `cc` crate 链接 `ESurfingClient-CVersion` 的 C 代码，或将其作为子进程调用。
+* **禁止**引入 `ort`（依赖 C++ `onnxruntime` 动态库）或 OpenSSL（`reqwest` 必须关闭默认特性并强制 `rustls-tls`）。
+* **禁止**在运行时调用外部 shell 或 CLI 工具（包括 `cmd.exe`、`powershell.exe`、`schtasks.exe`、`sh`、`ioreg`、`osascript`、`launchctl`）。系统操作必须走原生 API 或直接读写文件。
+* **禁止**引入前端框架（HTML、CSS、JS 或 WebView）。
 
 ---
 
-## 2. 经验分叉与前置原型（Empirical Forks — Prototype First）
+## 2. 经验分叉与前置原型
 
-> **pstack 铁律**：在搭建完整业务代码前，先用最小一次性原型解决高风险未知数，拿到实测证据后再进入 Stack 阶段。
+在编写完整业务栈前，先用最小一次性原型验证两个高风险未知数，拿到实测输出后再进入 Layer 1。
 
 ### Fork-01：`tract-onnx` 算子兼容性验证
 
-* **风险**：`ddddocr` 模型包含 CNN + LSTM + CTC 结构，需确认 `tract-onnx` 能否无报错加载并完成前向推理。
-* **验证动作**：在 `crates/ocr` 编写最小测试，加载从 `InterKnot_Auth` 提取的 `.onnx` 模型并输入一张测试图。
-* **放行标准**：`cargo test -p ocr` 通过且输出非空张量；若遇到不支持算子，立即暂停并汇报，不擅自切换回 `ort`。
+* **风险**：`ddddocr` 的 `common_old.onnx` 模型包含 CNN、LSTM 与 CTC 结构，需确认 `tract-onnx` 能无报错加载并完成前向推理。
+* **验证动作**：在 `crates/ocr` 编写最小测试，加载 `common_old.onnx` 并输入一张测试图片。
+* **放行标准**：`cargo test -p ocr` 通过且输出非空张量。若遇到不支持的算子，立即暂停并汇报，不要擅自切回 `ort`。
+* **实测结论（已拍板）**：直接加载原始 `common_old.onnx` 在 `into_typed()` 阶段因 `DynamicQuantizeLSTM` 算子报错（`Wrong number of outputs. Op says 1, node says 3.`）。采用**方案 B**：保留 13.6 MB 原始 `common_old.onnx` 不变，仅在内存中通过 `tract_onnx::pb::ModelProto` 对该单个节点权重 `W` 与 `R` 做 INT8 反量化与 `(0, 2, 1)` 转置，转换为标准 `ai.onnx::LSTM`，其余 21 层 `ConvInteger` 保持 INT8。实测合成 `"3852"` 验证码（`[1, 1, 64, 160]`）经 CTC 贪心解码精确输出 `"3852"`，Debug 模式下加载加优化 1945.1 ms、推理 385.5 ms。
 
-### Fork-02：GPUI 在 Windows 下的编译与静态链接验证
+### Fork-02：`gpui` macOS Metal 编译与动态依赖验证
 
-* **风险**：GPUI 依赖 Windows DirectX/Direct2D/DirectWrite 系统接口且版本迭代较快，需确认选定的 `gpui`（及 `gpui-component`）版本在 `windows-latest` 工具链下能顺利编译，且与 `+crt-static` 无链接冲突。
-* **验证动作**：在 `crates/app` 编写最小 GPUI 窗口（显示标题与单个按钮），验证 `cargo build -p app --release` 编译通过。
-* **放行标准**：编译零报错且无多余外部 DLL 依赖；若 `+crt-static` 与 GPUI 底层依赖冲突，记录最小可行的链接方案并汇报确认。
+* **风险**：`gpui` 版本迭代较快，需确认选定的 `gpui` 与 `tray-icon` 版本在当前 macOS arm64 工具链下能顺利编译并弹出窗口，且不引入第三方动态库。
+* **验证动作**：在 `crates/app` 编写最小 GPUI 窗口（显示标题与单个按钮），执行 `cargo build -p app --release` 并运行 `otool -L`。
+* **放行标准**：编译零报错，且 `otool -L` 输出仅包含 macOS 系统框架和系统库。
+* **实测结论（已通过）**：`gpui 0.3.0` + `gpui_platform 0.3.0` + `tray-icon 0.29.0` 在仅安装 Command Line Tools（无完整 Xcode `xcrun metal`）的 Mac 上需开启 `gpui_platform` 的 `features = ["font-kit", "runtime_shaders"]` 方可完成 `--release` 编译（耗时 7.34s，产物 11 MB，未开启体积优化）。`otool -L` 实测仅链接 macOS 系统框架和系统库，零第三方 `.dylib`。另注 `gpui_platform_apple 0.3.0` 的 `build.rs` 会调用未带 `--offline` 的 `cargo metadata`，在无网络环境下需预热索引或放行联网。
 
 ---
 
-## 3. 堆叠任务栈（Stacked Atomic Tasks）
+## 3. 堆叠任务栈
 
-> **执行规则**：按栈序逐条推进；**每条 Task 对应一次独立 Git Commit**（格式：`feat(Txx): ...`）；按需加载上下文，完成并验证通过后再开下一条。
+按栈序逐条推进。每条任务对应一次独立 Git Commit（格式 `feat(Txx): ...`），验收通过后再开下一条。
 
-### Layer 1：纯血工程脚手架
+### Layer 1：纯 Rust 工程脚手架
 
 * **`T01` 初始化 Workspace 与编译优化配置**
-  * **产出**：三包结构（`crates/core-auth`、`crates/ocr`、`crates/app`）、根 `Cargo.toml`（`opt-level="z"`, `lto="fat"`, `codegen-units=1`, `panic="abort"`, `strip="symbols"`）、`.cargo/config.toml`（按 `Fork-02` 结论配置 CRT 链接）。
+  * **产出**：三包结构（`crates/core-auth`、`crates/ocr`、`crates/app`），根 `Cargo.toml` 配置 `release` profile（`opt-level = "z"`、`lto = "fat"`、`codegen-units = 1`、`panic = "abort"`、`strip = "symbols"`）。
   * **机械验收**：`cargo check --workspace` 零警告通过。
-* **`T02` Windows 清单与图标嵌入**
-  * **产出**：`assets/app.manifest`（`requireAdministrator`）、`assets/yish.ico`、`crates/app/build.rs`（`winres`）。
-  * **机械验收**：`cargo build -p app` 成功，产物 PE 资源包含图标与 UAC 清单。
+* **`T02` macOS 应用包元数据与图标生成**
+  * **产出**：`assets/Info.plist`、使用 `sips` 与 `iconutil` 从 `assets/yish.ico` 生成的 `assets/AppIcon.icns`，以及打包脚本 `scripts/bundle_macos.sh`（预留后续 `#[cfg(windows)]` 构建入口位置）。
+  * **机械验收**：`cargo build -p app` 与 `scripts/bundle_macos.sh` 执行成功，产出合法的 `3suRfing.app` 目录结构。
 
 ### Layer 2：纯 Rust 认证核心（`crates/core-auth`）
 
-* **`T03` 移植 ESurfing Cipher 加解密与 Checksum**
-  * **输入**：对照 `ESurfingClient-CVersion` 的 `cipher/` 目录。
-  * **产出**：基于 RustCrypto（`aes`, `cbc`, `md-5`, `hex`）的加解密模块与 `CDC-Checksum` 计算。
-  * **对抗性验收**：编写单元测试，覆盖标准报文、空串、含特殊符号（`& < > " '`）的密码及错误密钥解密报错；`cargo test -p core-auth cipher` 100% 通过。
-* **`T04` 实现 Portal 探测与 XML 协议全链路**
-  * **产出**：`reqwest`（`rustls-tls` + **强制 `.no_proxy()`** + 禁用重定向）实现 Portal 参数解析、`ticket.cgi` → `login.cgi` → `keep.cgi` → `term.cgi` 及服务器故障转移；XML 发送端做完整字符转义，接收端用 `quick-xml` 解析。
-  * **对抗性验收**：使用本地 Mock HTTP Server 模拟 `302` 重定向、超时、121 服务器故障转移、非法 XML 响应；`cargo test -p core-auth protocol` 通过。
-* **`T05` 补齐教师端登录、指定 IP 与 CLI 冒烟入口**
-  * **输入**：对照 `InterKnot_Auth/modules/`。
-  * **产出**：教师端认证接口、指定 IP 参数支持，以及 `crates/core-auth/examples/cli_smoke.rs`。
-  * **机械验收**：`cargo build -p core-auth --example cli_smoke` 通过。
+* **`T03` 移植 ZSM 解析、`CDC-Checksum` 与 macOS 通道加解密**
+  * **输入**：对照 `ESurfingClient-CVersion` 的 `cipher/`、`DialerTicket.c` 与 `KeyData.c`。
+  * **产出**：`crates/core-auth/src/cipher/` 实现 MD5 `CDC-Checksum`、ZSM 二进制 Pascal 字符串 UUID 提取，以及 macOS 通道的 `double AES-128-CBC`、`double AES-128-ECB`、`Triple modified-TEA ECB` 与对应 `Algo-ID` 密钥表。
+  * **对抗性验收**：编写单元测试覆盖标准 XML 往返、空串、含特殊字符（`& < > " '`）的密码、ZSM 二进制解析，以及非法 hex 或未知 `Algo-ID` 返回 `Err`。运行 `cargo test -p core-auth cipher` 全部通过。
+* **`T04` 实现 Portal 探测与 CCTP XML 协议全链路**
+  * **产出**：`crates/core-auth/src/protocol/` 使用 `reqwest`（`rustls-tls`、强制 `.no_proxy()`、禁用自动重定向）实现固定 IP 探测回退（`connect.rom.miui.com` 与 `connectivitycheck.platform.hicloud.com`）、HTTP `3xx` 与 HTML/JS 重定向跟随、Portal EConfig 解析、服务器故障转移（`14.146.227.141:7001` 与 `121.8.177.212:7001`）、`init_session`、`ticket.cgi`（含 `Error-Code: 200` ZSM 轮换）、`auth.cgi`、`keep.cgi`、`term.cgi`、错误码分类（`Fatal`、`Slow`、`Transient`）与崩溃恢复 `logout_state` 持久化。XML 发送端做完整字符转义，接收端使用 `quick-xml` 解析。
+  * **对抗性验收**：用本地 Mock HTTP Server 模拟 `302` 重定向、HTML meta/JS 跳转、`502` 瞬态重试、服务器故障转移、`Error-Code: 200` 算法轮换与非法 XML 响应。运行 `cargo test -p core-auth protocol` 全部通过。
+* **`T05` 实现教师端 Portal AJAX 认证与 CLI 冒烟入口**
+  * **输入**：对照 `InterKnot_Auth/modules/Login_Thread.py` 与 `main.py`。
+  * **产出**：教师端 Cookie 会话、`GET /qs/index_gz.jsp`、验证码 URL 提取、`rsa` PKCS#1 v1.5 加密、`POST /ajax/login`、`POST /ajax/logout`、自定义 `wlanuserip` 覆盖，以及 `crates/core-auth/examples/cli_smoke.rs`。
+  * **对抗性验收**：用本地 Mock HTTP Server 覆盖登录成功（`resultCode` `"0"` 与 `"13002000"`）、验证码错误、RSA 明文超长返回 `Err` 与下线 Cookie 校验。运行 `cargo test -p core-auth teacher` 与 `cargo build -p core-auth --example cli_smoke` 全部通过。
 
 ### Layer 3：纯 Rust 离线验证码（`crates/ocr`）
 
 * **`T06` 封装 `ddddocr` 推理与 CTC 贪心解码**
   * **前提**：`Fork-01` 已验证通过。
-  * **产出**：通过 `include_bytes!` 嵌入 `.onnx` 与字符集，用 `image` 对齐灰度化、等比缩放、归一化与 CTC 贪心解码。
-  * **对抗性验收**：测试非法图片字节流（返回 `Err` 不 panic）与标准验证码样本回归测试；`cargo test -p ocr` 通过。
+  * **产出**：通过 `include_bytes!` 内嵌 `common_old.onnx` 与字符集，用 `image` 实现灰度化、阈值 128 二值化、3x3 中值滤波、缩放归一化，交由 `tract-onnx` 推理并执行 CTC 贪心解码与标点过滤。
+  * **对抗性验收**：测试损坏图片字节流返回 `Err` 不 panic，并跑通标准验证码样本回归测试。运行 `cargo test -p ocr` 全部通过。
 
-### Layer 4：看门狗、多拨与 Win32 集成
+### Layer 4：单账号看门狗与 macOS 平台边界
 
-* **`T07` 看门狗与并发多拨调度器**
-  * **产出**：基于 `tokio::time::interval` 的断网重连看门狗，以及基于 `tokio::task::JoinSet` 的并发多拨状态机，通过 `tokio::sync::mpsc` 向外广播事件与日志。
-  * **对抗性验收**：测试多账号并发取消、部分账号失败不影响其余账号保活；`cargo test -p core-auth scheduler` 通过。
-* **`T08` 机器码加密存储与原生 Win32 计划任务自启**
-  * **产出**：使用 `windows` crate 读取 `MachineGuid` 派生密钥 + `aes-gcm` 加密本地配置；直接调用 Windows Task Scheduler COM API 注册/移除高权限自启任务。
-  * **对抗性验收**：测试配置篡改（AES-GCM 认证标签校验失败返回 `Err`）与空配置初始化；`cargo test -p app storage` 通过。
+* **`T07` 单账号会话监管与网络看门狗**
+  * **产出**：`crates/core-auth/src/watchdog/` 基于 `tokio::time::interval` 实现多端点 HTTP `204`/`HEAD` 连通性探测（无代理、禁重定向）、连续两次 `302` 确认、登录频率保护（60 秒内最多 2 次登录，触发后冷却 35 分钟）、指数退避重连、单调时钟心跳、`Fatal` 错误暂停自动重试、取消令牌优雅触发 `term.cgi`，并通过 `tokio::sync::mpsc` 向外广播状态与日志。
+  * **对抗性验收**：测试频率保护触发、`Fatal` 错误停止自动重试、取消信号触发下线。运行 `cargo test -p core-auth watchdog` 全部通过。
+* **`T08` macOS 硬件 UUID 加密存储与 LaunchAgent 自启**
+  * **产出**：在 `crates/app/src/platform/mod.rs` 定义平台边界接口，在 `crates/app/src/platform/macos.rs` 通过 IOKit 与 CoreFoundation FFI 读取 `IOPlatformUUID`（禁止调用 `ioreg` 子进程），经 SHA-256 加盐派生密钥配合 `aes-gcm` 加密本地配置与密码；直接读写 `~/Library/LaunchAgents/com.yeeng.3surfing.plist` 实现幂等开机自启管理。
+  * **对抗性验收**：测试篡改密文时 AES-GCM 认证标签校验失败返回 `Err`、空配置初始化，以及临时目录下的 LaunchAgent plist 写入与删除幂等性。运行 `cargo test -p app platform` 全部通过。
 
 ### Layer 5：GPUI 原生界面与 CI 自动发布
 
-* **`T09` GPUI 界面、Tokio 异步桥接与系统托盘优雅下线**
+* **`T09` GPUI 界面、Tokio 异步桥接与状态栏托盘优雅下线**
   * **前提**：`Fork-02` 已验证通过。
-  * **产出**：基于 GPUI `Entity` / `View` 模型实现主登录页、多拨管理页、设置页与实时滚动日志面板；通过 `tokio::sync::mpsc` 桥接后台 `tokio` 运行时与 GPUI 前台状态刷新（`cx.notify()`）；集成 `tray-icon` 托盘最小化，捕获退出与系统关机事件并在退出前同步执行 `term.cgi`。
-  * **机械验收**：`cargo clippy --workspace --all-targets -- -D warnings` 零警告。
-* **`T10` GitHub Actions 单文件自动发布流水线**
-  * **产出**：`.github/workflows/release.yml`（`windows-latest` + `Swatinem/rust-cache` + `cargo build --release` + `softprops/action-gh-release`）。
-  * **机械验收**：校验 YAML 语法并确认仅上传单个 `InterKnot_Auth.exe`。
+  * **产出**：基于 GPUI `Entity` / `View` 模型实现主登录页（含学生/教师模式切换）、设置页（`esurfingurl`、`wlanacip`、`wlanuserip` 自动探测与看门狗开关）以及 1000 行环形缓冲实时日志面板；通过 `tokio::sync::mpsc` 桥接后台 `tokio` 运行时与前台 `cx.notify()`；集成 `tray-icon` macOS 状态栏图标，捕获退出与 `SIGTERM` 信号并在退出前同步执行 `term.cgi` 或 `/ajax/logout`。
+  * **机械验收**：`cargo clippy --workspace --all-targets -- -D warnings` 零警告通过。
+* **`T10` GitHub Actions macOS 自动发布流水线**
+  * **产出**：`.github/workflows/release.yml`（`macos-latest`、`Swatinem/rust-cache`、`cargo build --release`、`scripts/bundle_macos.sh`、`otool -L` 依赖校验、`softprops/action-gh-release`）。
+  * **机械验收**：校验 YAML 语法并确认仅上传打包后的 `3suRfing-macos-arm64.zip`（或 `.dmg`）。
 
 ---
 
-## 4. 调试与验收协议（Debug & Verify Playbook）
+## 4. 调试与验收协议
 
-### 调试回环（任一 Task 验证失败时强制触发）
+### 调试回环
 
-1. **复现**：用确定命令稳定复现失败，保留完整报错输出。
-2. **定位**：修改代码前先写明根因假设（函数名、输入、预期 vs 实际）。
-3. **最小修改**：仅改动根因指向的最小范围，不顺手重构无关代码。
-4. **回归**：重跑失败用例及 `cargo test --workspace`。
+任一任务验证失败时按顺序执行：
 
-### 最终交付验证清单（Final Verification Evidence）
+1. 用确定命令稳定复现失败并保留完整报错输出。
+2. 修改代码前先写明根因假设（函数名、输入、预期与实际差异）。
+3. 只修改根因指向的最小范围，不顺手重构无关代码。
+4. 重跑失败用例以及 `cargo test --workspace`。
 
-交付前必须提供以下三层客观证据（不可仅回复“已完成”）：
+### 最终交付验证清单
 
-1. **静态层**：`cargo fmt --check` 与 `cargo clippy --workspace --all-targets -- -D warnings` 完整通过日志。
-2. **测试层**：`cargo test --workspace` 完整通过日志（含对抗性边界用例）。
-3. **产物层**：`cargo build --release` 产出的 `InterKnot_Auth.exe` 体积报告，以及无外部 DLL/JRE/Sidecar 依赖的确认结果。
+交付前必须提供以下三层实测输出：
 
----
-
-## 5. Antigravity 启动提示词（直接复制使用）
-
-```text
-/poteto-mode
-请严格按照仓库根目录的 INTERKNOT_AUTH_RUST_PLAN.md 执行重构。
-规则：
-1. 先阅读第 0~2 节，严格遵守 Non-Goals 红线。
-2. 优先执行 Fork-01（tract-onnx 算子兼容性原型）与 Fork-02（GPUI Windows 编译与静态链接验证），拿到实测结果后再按 Layer 1 -> Layer 5 顺序逐条推进 T01~T10。
-3. 每完成一条 Task，运行对应的机械/对抗性验收命令并附带输出证据，确认绿灯后再提交一次原子 Commit。
-```
+1. **静态层**：`cargo fmt --check` 与 `cargo clippy --workspace --all-targets -- -D warnings` 通过日志。
+2. **测试层**：`cargo test --workspace` 通过日志（含对抗性边界用例）。
+3. **产物层**：`3suRfing.app` 的体积报告与 `otool -L` 输出，确认无第三方 dylib、JRE 或 WebView 依赖。
