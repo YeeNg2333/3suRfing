@@ -7,3 +7,13 @@ license.workspace = true
 [[bin]]
 name = "3suRfing"
 path = "src/main.rs"
+
+[dependencies]
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rand.workspace = true
+sha2.workspace = true
+aes-gcm.workspace = true
+base64.workspace = true
+dirs.workspace = true

@@ -1,0 +1,237 @@
+//! Platform boundary for hardware-bound secret encryption and login autostart.
+
+#[cfg(target_os = "macos")]
+pub mod macos;
+
+use std::path::{Path, PathBuf};
+
+use aes_gcm::aead::{Aead, KeyInit};
+use aes_gcm::{Aes256Gcm, Nonce};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use rand::RngCore;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use thiserror::Error;
+
+const KEY_SALT: &str = "3suRfing2026";
+const NONCE_LEN: usize = 12;
+
+#[derive(Debug, Error)]
+pub enum PlatformError {
+    #[error("hardware machine ID is unavailable")]
+    MachineIdUnavailable,
+    #[error("failed to encrypt secret")]
+    EncryptFailed,
+    #[error("failed to decrypt secret (wrong key or tampered ciphertext)")]
+    DecryptFailed,
+    #[error("platform I/O error: {0}")]
+    Io(String),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct AppConfig {
+    pub username: String,
+    pub password_enc: Option<String>,
+    pub auth_mode: String,
+    pub esurfing_url: String,
+    pub wlanacip: String,
+    pub wlanuserip: String,
+    pub save_password: bool,
+    pub auto_connect: bool,
+    pub enable_watchdog: bool,
+    pub autostart: bool,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            username: String::new(),
+            password_enc: None,
+            auth_mode: "auto".to_string(),
+            esurfing_url: String::new(),
+            wlanacip: String::new(),
+            wlanuserip: String::new(),
+            save_password: true,
+            auto_connect: false,
+            enable_watchdog: true,
+            autostart: false,
+        }
+    }
+}
+
+impl AppConfig {
+    pub fn load(path: &Path) -> Result<Self, PlatformError> {
+        match std::fs::read_to_string(path) {
+            Ok(text) => serde_json::from_str(&text)
+                .map_err(|e| PlatformError::Io(format!("config parse error: {e}"))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(PlatformError::Io(e.to_string())),
+        }
+    }
+
+    pub fn save(&self, path: &Path) -> Result<(), PlatformError> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| PlatformError::Io(e.to_string()))?;
+        }
+        let json =
+            serde_json::to_string_pretty(self).map_err(|e| PlatformError::Io(e.to_string()))?;
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, json).map_err(|e| PlatformError::Io(e.to_string()))?;
+        std::fs::rename(&tmp, path).map_err(|e| PlatformError::Io(e.to_string()))?;
+        Ok(())
+    }
+}
+
+pub fn derive_key(hardware_uuid: &str) -> [u8; 32] {
+    let normalized = hardware_uuid.replace('-', "");
+    let mut hasher = Sha256::new();
+    hasher.update(normalized.as_bytes());
+    hasher.update(KEY_SALT.as_bytes());
+    hasher.finalize().into()
+}
+
+pub fn encrypt_secret(plaintext: &str, key: &[u8; 32]) -> Result<String, PlatformError> {
+    let cipher = Aes256Gcm::new_from_slice(key).map_err(|_| PlatformError::EncryptFailed)?;
+    let mut nonce_bytes = [0u8; NONCE_LEN];
+    rand::thread_rng().fill_bytes(&mut nonce_bytes);
+    let nonce = Nonce::from_slice(&nonce_bytes);
+    let ct = cipher
+        .encrypt(nonce, plaintext.as_bytes())
+        .map_err(|_| PlatformError::EncryptFailed)?;
+
+    let mut combined = Vec::with_capacity(NONCE_LEN + ct.len());
+    combined.extend_from_slice(&nonce_bytes);
+    combined.extend_from_slice(&ct);
+    Ok(STANDARD.encode(combined))
+}
+
+pub fn decrypt_secret(token: &str, key: &[u8; 32]) -> Result<String, PlatformError> {
+    let raw = STANDARD
+        .decode(token.trim())
+        .map_err(|_| PlatformError::DecryptFailed)?;
+    if raw.len() <= NONCE_LEN {
+        return Err(PlatformError::DecryptFailed);
+    }
+    let (nonce_bytes, ct) = raw.split_at(NONCE_LEN);
+    let cipher = Aes256Gcm::new_from_slice(key).map_err(|_| PlatformError::DecryptFailed)?;
+    let nonce = Nonce::from_slice(nonce_bytes);
+    let pt = cipher
+        .decrypt(nonce, ct)
+        .map_err(|_| PlatformError::DecryptFailed)?;
+    String::from_utf8(pt).map_err(|_| PlatformError::DecryptFailed)
+}
+
+#[cfg(target_os = "macos")]
+pub fn read_hardware_uuid() -> Result<String, PlatformError> {
+    macos::read_hardware_uuid()
+}
+
+#[cfg(target_os = "macos")]
+pub fn default_config_path() -> PathBuf {
+    macos::default_config_path()
+}
+
+#[cfg(target_os = "macos")]
+pub fn set_autostart(enabled: bool, executable_path: &Path) -> Result<(), PlatformError> {
+    let path = macos::default_launch_agent_path();
+    if enabled {
+        macos::enable_autostart_at(&path, executable_path)
+    } else {
+        macos::disable_autostart_at(&path)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn aes_gcm_round_trip_and_tamper_rejected() {
+        let key = derive_key("12345678-1234-1234-1234-1234567890AB");
+        let wrong_key = derive_key("FFFFFFFF-1234-1234-1234-1234567890AB");
+
+        let token = encrypt_secret("p@ssword&中文!", &key).expect("encrypt");
+        assert_eq!(decrypt_secret(&token, &key).expect("decrypt"), "p@ssword&中文!");
+        assert!(matches!(
+            decrypt_secret(&token, &wrong_key),
+            Err(PlatformError::DecryptFailed)
+        ));
+
+        // Flip a ciphertext byte
+        let mut raw = STANDARD.decode(&token).unwrap();
+        let mid = NONCE_LEN + 1;
+        raw[mid] ^= 0x01;
+        let tampered_ct = STANDARD.encode(&raw);
+        assert!(matches!(
+            decrypt_secret(&tampered_ct, &key),
+            Err(PlatformError::DecryptFailed)
+        ));
+
+        // Flip a tag byte (last byte)
+        let mut raw_tag = STANDARD.decode(&token).unwrap();
+        if let Some(last) = raw_tag.last_mut() {
+            *last ^= 0x80;
+        }
+        let tampered_tag = STANDARD.encode(&raw_tag);
+        assert!(matches!(
+            decrypt_secret(&tampered_tag, &key),
+            Err(PlatformError::DecryptFailed)
+        ));
+
+        // Truncated token
+        assert!(matches!(
+            decrypt_secret(&STANDARD.encode([0u8; 4]), &key),
+            Err(PlatformError::DecryptFailed)
+        ));
+    }
+
+    #[test]
+    fn empty_config_init_and_round_trip() {
+        let dir = std::env::temp_dir().join(format!("3surfing_cfg_{}", std::process::id()));
+        let path = dir.join("config.json");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let default_cfg = AppConfig::load(&path).expect("missing file -> default");
+        assert_eq!(default_cfg, AppConfig::default());
+
+        let mut cfg = default_cfg;
+        cfg.username = "20240001".to_string();
+        cfg.auth_mode = "student".to_string();
+        cfg.save(&path).expect("save config");
+
+        let loaded = AppConfig::load(&path).expect("reload config");
+        assert_eq!(loaded, cfg);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn hardware_uuid_reads_non_empty_on_macos() {
+        let uuid = read_hardware_uuid().expect("IOPlatformUUID");
+        assert!(!uuid.is_empty());
+        assert!(uuid.len() >= 16);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn launch_agent_plist_idempotent_in_temp_dir() {
+        let dir = std::env::temp_dir().join(format!("3surfing_plist_{}", std::process::id()));
+        let plist = dir.join("com.yeeng.3surfing.plist");
+        let exe = Path::new("/Applications/3suRfing.app/Contents/MacOS/3suRfing");
+
+        macos::enable_autostart_at(&plist, exe).expect("enable 1");
+        macos::enable_autostart_at(&plist, exe).expect("enable 2");
+        let text = std::fs::read_to_string(&plist).expect("read plist");
+        assert!(text.contains("com.yeeng.3surfing"));
+        assert!(text.contains("/Applications/3suRfing.app/Contents/MacOS/3suRfing"));
+
+        macos::disable_autostart_at(&plist).expect("disable 1");
+        macos::disable_autostart_at(&plist).expect("disable 2");
+        assert!(!plist.exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

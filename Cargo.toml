@@ -25,6 +25,10 @@ uuid = { version = "1", features = ["v4"] }
 rand = "0.8"
 rsa = "0.9"
 regex = "1"
+sha2 = "0.10"
+aes-gcm = "0.10"
+base64 = "0.22"
+dirs = "6"
 
 [profile.release]
 opt-level = "z"
