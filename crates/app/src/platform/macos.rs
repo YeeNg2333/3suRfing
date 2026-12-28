@@ -16,6 +16,8 @@ type MachPortT = u32;
 const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
 const K_IO_MAIN_PORT_DEFAULT: MachPortT = 0;
 
+pub const AUTOSTART_LABEL: &str = "LaunchAgents";
+
 #[link(name = "IOKit", kind = "framework")]
 unsafe extern "C" {
     fn IOServiceMatching(name: *const c_char) -> CFMutableDictionaryRef;

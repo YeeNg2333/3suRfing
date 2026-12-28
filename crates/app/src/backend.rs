@@ -379,6 +379,15 @@ async fn backend_loop(
     let mut sigterm =
         tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
 
+    #[cfg(windows)]
+    let mut win_ctrl_c = tokio::signal::windows::ctrl_c().ok();
+    #[cfg(windows)]
+    let mut win_ctrl_close = tokio::signal::windows::ctrl_close().ok();
+    #[cfg(windows)]
+    let mut win_ctrl_shutdown = tokio::signal::windows::ctrl_shutdown().ok();
+    #[cfg(windows)]
+    let mut win_ctrl_logoff = tokio::signal::windows::ctrl_logoff().ok();
+
     loop {
         tokio::select! {
             cmd = cmd_rx.recv() => {
@@ -477,7 +486,28 @@ async fn backend_loop(
                 } else {
                     std::future::pending::<()>().await;
                 }
-                #[cfg(not(unix))]
+                #[cfg(windows)]
+                {
+                    macro_rules! recv_opt {
+                        ($sig:expr) => {
+                            async {
+                                if let Some(sig) = &mut $sig {
+                                    sig.recv().await;
+                                } else {
+                                    std::future::pending::<()>().await;
+                                }
+                            }
+                        };
+                    }
+
+                    tokio::select! {
+                        _ = recv_opt!(win_ctrl_c) => {}
+                        _ = recv_opt!(win_ctrl_close) => {}
+                        _ = recv_opt!(win_ctrl_shutdown) => {}
+                        _ = recv_opt!(win_ctrl_logoff) => {}
+                    }
+                }
+                #[cfg(not(any(unix, windows)))]
                 std::future::pending::<()>().await;
             } => {
                 stop_watchdog(&mut wd_shutdown_tx, &mut wd_handle).await;

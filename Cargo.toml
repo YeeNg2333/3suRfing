@@ -29,6 +29,7 @@ sha2 = "0.10"
 aes-gcm = "0.10"
 base64 = "0.22"
 dirs = "6"
+image = { version = "0.25.1", default-features = false, features = ["ico", "png"] }
 
 [profile.release]
 opt-level = "z"
