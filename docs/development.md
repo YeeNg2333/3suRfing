@@ -44,14 +44,19 @@ otool -L target/release/3suRfing.app/Contents/MacOS/3suRfing
 - 磁盘日志自动写入配置目录下的 `3surfing.log`（格式 `[YYYY-MM-DD HH:MM:SS] <消息>`，超过 1 MiB 自动轮转为 `3surfing.log.old`）：
   - macOS：`~/Library/Application Support/3suRfing/3surfing.log`
   - Windows：`%LOCALAPPDATA%\3suRfing\3surfing.log`
-- 排查门户探测失败时重点关注以下日志前缀：
+- 排查门户探测与登录失败时重点关注以下日志前缀：
   - `[诊断] 本机出口 IP（→门户 125.88.59.131）...`：核对是否与当前校园网 IP 一致。
   - `[诊断] DNS <host> -> [...]`：若出现 `198.18.0.0/15`，通常是 Clash/代理/TUN 的 fake-ip。
+  - `[诊断] 所有外网探测均超时/失败...`：网关未返回重定向，按提示排查已登录、代理/VPN/TUN、认证网段。
   - `[探测] 响应 ... -> HTTP <status>, location=...`：查看是否触发重定向或返回 204/公网直通页。
+  - `[探测] 解析汇总: ... portal_url=...`：确认选中的入口地址。
+  - `探测成功：userip=... acip=... portal_url=...`：`portal_url` 应指向教师端 Web 门户（如 `:10001`），若为 `:7001` CCTP 服务器则教师端登录会失败。
+  - `教师端获取验证码中 (portal=..., acip=..., userip=...)`：与上一条的 `portal_url` 对照，确认教师端用的是门户地址而非 CCTP 服务器。
 
 ## CI 与 Release 发布
 
 - 工作流文件：[.github/workflows/release.yml](../.github/workflows/release.yml)
 - 触发条件：任意 PR、`workflow_dispatch`，以及推送 `v*` 标签。
 - 仓库使用 SHA-256 对象格式，CI 必须使用 `actions/checkout@v7`。
+- 推送 `v*` 标签时，CI **跳过** `cargo clippy` 与 `cargo test`（PR 检查已覆盖），仅执行格式检查与打包；因此发布前必须在本地跑完 [AGENTS.md](../AGENTS.md) 的验证门禁。
 - 推送 `v*` 标签后，CI 自动构建并上传 `3suRfing-macos-arm64.zip` 与 `3suRfing-windows-x86_64.zip` 至对应 GitHub Release。

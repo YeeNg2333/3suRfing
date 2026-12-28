@@ -6,8 +6,8 @@
 crates/
 ├── core-auth/src/
 │   ├── cipher/        # CDC-Checksum (MD5)、ZSM UUID 提取、double AES-128 & Triple TEA
-│   ├── protocol/      # StudentClient、FallbackDnsResolver、EConfig/HTML/JS 重定向解析、错误码表
-│   ├── teacher.rs     # TeacherClient (RSA PKCS#1 v1.5 + Cookie 会话)、normalize_portal_host
+│   ├── protocol/      # StudentClient、FallbackDnsResolver、EConfig/HTML/JS 重定向解析、错误码表、标题大小写请求头
+│   ├── teacher.rs     # TeacherClient (RSA PKCS#1 v1.5 + Cookie 会话)、normalize_portal_host、reset_session
 │   └── watchdog.rs    # 单账号断网看门狗、频率保护、单调时钟心跳与取消下线
 ├── ocr/src/lib.rs     # 灰度二值化、3x3 中值滤波、tract-onnx DynamicQuantizeLSTM 内存转换与 CTC 解码
 └── app/src/

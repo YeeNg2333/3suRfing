@@ -1,5 +1,11 @@
 # 认证协议与探测说明
 
+## HTTP 客户端约定
+
+所有 `reqwest` 客户端（`StudentClient`、`TeacherClient`、看门狗连通性探测 `probe_client`）都必须启用 `.http1_title_case_headers()`。
+
+hyper 默认把 HTTP/1.1 请求头名写成全小写（`host:`、`user-agent:`、`client-id:`）。校园网 BRAS 重定向引擎按大小写敏感匹配 `Host:`，收到小写 `host:` 的请求会直接丢包，表现为**所有探测地址 `operation timed out` 且永远拿不到 302**。curl 与 Python `requests` 都发送 Title Case，因此原版客户端不受影响。
+
 ## 门户探测与 DNS
 
 实现位于 `crates/core-auth/src/protocol/client.rs` 与 `xml.rs`。
@@ -19,7 +25,9 @@
   - 若初始探测直接返回包含 `config.campus.js.chinatelecom.com` 的 EConfig 配置块，跳过跳转循环直接解析。
   - 忽略 JS 中带 `+` 字符串拼接的跳转语句（避免截断 URL）。
   - 初始探测响应返回 `HTTP 204`，或 `captive.apple.com`（含 `<TITLE>Success</TITLE>`）/ `msftconnecttest.com`（含 `Microsoft Connect Test`）返回 `HTTP 200` 直通正文时，立即返回 `ProtocolError::AlreadyOnline`。
-- **诊断信息**：输出本机出口 IP（分别指向门户 `125.88.59.131` 与公网 `114.114.114.114`）、每个域名的 DNS 解析结果（检测 `198.18.0.0/15` fake-ip）以及 HTTP 错误完整 `source()` 原因链。
+- **诊断信息**：输出本机出口 IP（分别指向门户 `125.88.59.131` 与公网 `114.114.114.114`）、每个域名的 DNS 解析结果（检测 `198.18.0.0/15` fake-ip）以及 HTTP 错误完整 `source()` 原因链；全部探测均请求失败时输出排查提示（已登录、代理/VPN/TUN、未在认证网段）。
+- **`portal_url` 选择规则**：`portal_url` 只取**第一个**携带 `wlanuserip` 或 `wlanacip` 的跳转目标（`url_carries_portal_params`），后续跳转与终点页都不再覆盖它。仅当没有任何跳转携带参数时，才退化为终点页地址或 EConfig `ticket-url` 的 `portal_node`。原因：教师端需要 Web 门户入口（如 `125.88.59.131:10001`），而重定向链终点页是学生端 CCTP 服务器（`:7001/index.cgi`），一旦被终点页覆盖，教师端就会因在 CCTP 服务器上找不到验证码路径而报 `captcha URL not found on portal page`。
+- **两类地址不可混用**：`portal_url`（教师端 Web 门户，端口 `:10001`，路径 `/qs/index_gz.jsp`、`/ajax/login`、`/ajax/logout`）与 `discovered_servers`（学生端 CCTP，端口 `:7001`，路径 `ticket.cgi`、`auth.cgi`、`keep.cgi`、`term.cgi`）的端口、路径与加密方式都不同，必须分别保存，不能合并成单一地址。
 
 ## 学生端 CCTP XML 协议
 
