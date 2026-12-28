@@ -372,6 +372,11 @@ pub fn extract_html_redirect(html: &str) -> Option<String> {
             if let Some(end) = after_quote.find(quote)
                 && end > 0
             {
+                let trailing =
+                    after_quote[end + quote.len_utf8()..].trim_start_matches([' ', '\t']);
+                if trailing.starts_with('+') {
+                    continue;
+                }
                 return Some(after_quote[..end].to_string());
             }
         }

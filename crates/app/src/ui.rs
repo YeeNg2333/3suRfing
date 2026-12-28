@@ -252,10 +252,9 @@ impl AppState {
                             UiUpdate::StateChanged(st) => state.state = st,
                             UiUpdate::Log(msg) => state.push_log(msg),
                             UiUpdate::PortalDetected(p) => {
-                                if !p.portal_url.is_empty()
-                                    && let Ok(parsed) = p.portal_url.split('/').nth(2).ok_or(())
-                                {
-                                    state.esurfing_url.set_text(parsed.to_string());
+                                let host = core_auth::teacher::normalize_portal_host(&p.portal_url);
+                                if !host.is_empty() {
+                                    state.esurfing_url.set_text(host);
                                 }
                                 state.wlanacip.set_text(p.wlanacip);
                                 state.wlanuserip.set_text(p.wlanuserip);
@@ -325,6 +324,23 @@ impl AppState {
     }
 
     fn save_config(&mut self) {
+        let trimmed_user = self.username.text.trim().to_string();
+        if trimmed_user != self.username.text {
+            self.username.set_text(trimmed_user);
+        }
+        let normalized_portal = core_auth::teacher::normalize_portal_host(&self.esurfing_url.text);
+        if normalized_portal != self.esurfing_url.text {
+            self.esurfing_url.set_text(normalized_portal);
+        }
+        let trimmed_acip = self.wlanacip.text.trim().to_string();
+        if trimmed_acip != self.wlanacip.text {
+            self.wlanacip.set_text(trimmed_acip);
+        }
+        let trimmed_userip = self.wlanuserip.text.trim().to_string();
+        if trimmed_userip != self.wlanuserip.text {
+            self.wlanuserip.set_text(trimmed_userip);
+        }
+
         let password_enc = if self.save_password && !self.password.text.is_empty() {
             platform::read_hardware_uuid().ok().and_then(|uuid| {
                 platform::encrypt_secret(&self.password.text, &platform::derive_key(&uuid)).ok()

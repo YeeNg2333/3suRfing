@@ -116,21 +116,51 @@ pub fn encrypt_login_payload(
     Ok(hex::encode(encrypted))
 }
 
+/// Normalize a portal URL or host string down to `host[:port]`.
+pub fn normalize_portal_host(raw: &str) -> String {
+    let mut s = raw.trim();
+    if s.len() >= 8 && s[..8].eq_ignore_ascii_case("https://") {
+        s = &s[8..];
+    } else if s.len() >= 7 && s[..7].eq_ignore_ascii_case("http://") {
+        s = &s[7..];
+    }
+    s.split(['/', '?', '#'])
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_string()
+}
+
+fn build_http_client(timeout: Duration) -> Result<reqwest::Client, TeacherError> {
+    reqwest::Client::builder()
+        .cookie_store(true)
+        .no_proxy()
+        .redirect(Policy::limited(5))
+        .dns_resolver(std::sync::Arc::new(
+            crate::protocol::client::FallbackDnsResolver,
+        ))
+        .timeout(timeout)
+        .build()
+        .map_err(|e| TeacherError::Http(crate::protocol::client::format_error_chain(&e)))
+}
+
 #[derive(Debug, Clone)]
 pub struct TeacherClient {
     http: reqwest::Client,
+    timeout: Duration,
 }
 
 impl TeacherClient {
     pub fn new(timeout: Duration) -> Result<Self, TeacherError> {
-        let http = reqwest::Client::builder()
-            .cookie_store(true)
-            .no_proxy()
-            .redirect(Policy::none())
-            .timeout(timeout)
-            .build()
-            .map_err(|e| TeacherError::Http(e.to_string()))?;
-        Ok(Self { http })
+        let http = build_http_client(timeout)?;
+        Ok(Self { http, timeout })
+    }
+
+    /// Replace the internal HTTP client so each login attempt starts with a fresh cookie jar.
+    pub fn reset_session(&mut self) {
+        if let Ok(client) = build_http_client(self.timeout) {
+            self.http = client;
+        }
     }
 
     /// Fetch the login page in the cookie session, extract the captcha path, and download image bytes.
@@ -140,10 +170,7 @@ impl TeacherClient {
         wlanacip: &str,
         wlanuserip: &str,
     ) -> Result<Vec<u8>, TeacherError> {
-        let host = esurfing_url
-            .trim_start_matches("http://")
-            .trim_start_matches("https://")
-            .trim_end_matches('/');
+        let host = normalize_portal_host(esurfing_url);
         let page_url =
             format!("http://{host}/qs/index_gz.jsp?wlanacip={wlanacip}&wlanuserip={wlanuserip}");
         let page_html = self
@@ -153,10 +180,10 @@ impl TeacherClient {
             .header(USER_AGENT, TEACHER_USER_AGENT)
             .send()
             .await
-            .map_err(|e| TeacherError::Http(e.to_string()))?
+            .map_err(|e| TeacherError::Http(crate::protocol::client::format_error_chain(&e)))?
             .text()
             .await
-            .map_err(|e| TeacherError::Http(e.to_string()))?;
+            .map_err(|e| TeacherError::Http(crate::protocol::client::format_error_chain(&e)))?;
 
         let re = Regex::new(r"/common/image_code\.jsp\?time=\d+").expect("valid regex");
         let mat = re.find(&page_html).ok_or(TeacherError::CaptchaNotFound)?;
@@ -168,7 +195,7 @@ impl TeacherClient {
             .header(USER_AGENT, TEACHER_USER_AGENT)
             .send()
             .await
-            .map_err(|e| TeacherError::Http(e.to_string()))?;
+            .map_err(|e| TeacherError::Http(crate::protocol::client::format_error_chain(&e)))?;
         let status = resp.status().as_u16();
         if status != 200 {
             return Err(TeacherError::UnexpectedStatus(status));
@@ -176,7 +203,7 @@ impl TeacherClient {
         resp.bytes()
             .await
             .map(|b| b.to_vec())
-            .map_err(|e| TeacherError::Http(e.to_string()))
+            .map_err(|e| TeacherError::Http(crate::protocol::client::format_error_chain(&e)))
     }
 
     /// Submit RSA-encrypted teacher credentials to `/ajax/login`.
@@ -189,10 +216,7 @@ impl TeacherClient {
         password: &str,
         captcha: &str,
     ) -> Result<TeacherSession, TeacherError> {
-        let host = esurfing_url
-            .trim_start_matches("http://")
-            .trim_start_matches("https://")
-            .trim_end_matches('/');
+        let host = normalize_portal_host(esurfing_url);
         let login_key = encrypt_login_payload(username, password, captcha)?;
         let login_url = format!("http://{host}/ajax/login");
         let referer =
@@ -212,7 +236,7 @@ impl TeacherClient {
             .body(form)
             .send()
             .await
-            .map_err(|e| TeacherError::Http(e.to_string()))?;
+            .map_err(|e| TeacherError::Http(crate::protocol::client::format_error_chain(&e)))?;
 
         let status = resp.status().as_u16();
         if status != 200 {
@@ -227,7 +251,7 @@ impl TeacherClient {
         let parsed: AjaxResponse = resp
             .json()
             .await
-            .map_err(|e| TeacherError::Http(e.to_string()))?;
+            .map_err(|e| TeacherError::Http(crate::protocol::client::format_error_chain(&e)))?;
 
         if parsed.result_code != "0" && parsed.result_code != "13002000" {
             return Err(TeacherError::Rejected {
@@ -238,7 +262,7 @@ impl TeacherClient {
 
         let signature = signature.ok_or(TeacherError::MissingSignatureCookie)?;
         Ok(TeacherSession {
-            esurfing_url: host.to_string(),
+            esurfing_url: host,
             wlanacip: wlanacip.to_string(),
             wlanuserip: wlanuserip.to_string(),
             username: username.to_string(),
@@ -248,7 +272,8 @@ impl TeacherClient {
 
     /// Log out a teacher session via `/ajax/logout` using the session `signature` cookie.
     pub async fn logout(&self, session: &TeacherSession) -> Result<(), TeacherError> {
-        let logout_url = format!("http://{}/ajax/logout", session.esurfing_url);
+        let host = normalize_portal_host(&session.esurfing_url);
+        let logout_url = format!("http://{host}/ajax/logout");
         let cookie = format!(
             "signature={}; loginUser={}",
             session.signature, session.username
@@ -270,7 +295,7 @@ impl TeacherClient {
             .body(body)
             .send()
             .await
-            .map_err(|e| TeacherError::Http(e.to_string()))?;
+            .map_err(|e| TeacherError::Http(crate::protocol::client::format_error_chain(&e)))?;
 
         let status = resp.status().as_u16();
         if status != 200 {
@@ -280,7 +305,7 @@ impl TeacherClient {
         let parsed: AjaxResponse = resp
             .json()
             .await
-            .map_err(|e| TeacherError::Http(e.to_string()))?;
+            .map_err(|e| TeacherError::Http(crate::protocol::client::format_error_chain(&e)))?;
         if parsed.result_code == "0" || parsed.result_code == "13002000" {
             Ok(())
         } else {
@@ -401,6 +426,15 @@ mod tests {
             encrypt_login_payload("t1001", &huge_pwd, "ab12"),
             Err(TeacherError::PayloadTooLong { .. })
         ));
+
+        assert_eq!(
+            normalize_portal_host("http://125.88.59.131:10001/qs/main.jsp?a=1"),
+            "125.88.59.131:10001"
+        );
+        assert_eq!(
+            normalize_portal_host(" enet.10000.gd.cn:10001/ "),
+            "enet.10000.gd.cn:10001"
+        );
     }
 
     #[tokio::test]

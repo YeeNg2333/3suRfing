@@ -20,6 +20,8 @@ pub enum ProtocolError {
     Http(String),
     #[error("captive portal not detected")]
     PortalNotFound,
+    #[error("当前网络已连通互联网，未触发校园网认证重定向（若需重新探测请先断开校园网或热点）")]
+    AlreadyOnline,
     #[error("missing portal parameter: {0}")]
     MissingPortalParam(&'static str),
     #[error("no available authentication servers")]
@@ -305,6 +307,62 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn detect_portal_skips_non_portal_redirect_and_succeeds_on_next_probe() {
+        let base_holder = Arc::new(tokio::sync::OnceCell::<String>::new());
+        let bh = Arc::clone(&base_holder);
+        let base = spawn_mock(move |_m, path, _b| {
+            let bh = Arc::clone(&bh);
+            async move {
+                let b = bh.get().unwrap();
+                if path == "/probe1" {
+                    (
+                        "302 Found".into(),
+                        vec![("Location".into(), format!("{b}/public_home"))],
+                        Vec::new(),
+                    )
+                } else if path == "/public_home" {
+                    ("200 OK".into(), vec![], b"<html>home</html>".to_vec())
+                } else if path == "/probe2" {
+                    (
+                        "302 Found".into(),
+                        vec![(
+                            "Location".into(),
+                            format!("{b}/portal?wlanacip=10.0.0.1&wlanuserip=10.0.0.2"),
+                        )],
+                        Vec::new(),
+                    )
+                } else if path.starts_with("/portal") {
+                    ("200 OK".into(), vec![], b"<html>login</html>".to_vec())
+                } else {
+                    ("404 Not Found".into(), vec![], Vec::new())
+                }
+            }
+        })
+        .await;
+        base_holder.set(base.clone()).unwrap();
+
+        let client = StudentClient::new(Duration::from_secs(2), Duration::from_secs(2)).unwrap();
+        let p1 = format!("{base}/probe1");
+        let p2 = format!("{base}/probe2");
+        let portal = client.detect_portal(&[&p1, &p2]).await.unwrap();
+        assert_eq!(portal.wlanacip, "10.0.0.1");
+        assert_eq!(portal.wlanuserip, "10.0.0.2");
+    }
+
+    #[tokio::test]
+    async fn detect_portal_reports_already_online_on_204() {
+        let base = spawn_mock(move |_m, _path, _b| async move {
+            ("204 No Content".into(), vec![], Vec::new())
+        })
+        .await;
+
+        let client = StudentClient::new(Duration::from_secs(2), Duration::from_secs(2)).unwrap();
+        let probe = format!("{base}/generate_204");
+        let err = client.detect_portal(&[&probe]).await.unwrap_err();
+        assert!(matches!(err, ProtocolError::AlreadyOnline));
+    }
+
+    #[tokio::test]
     async fn failover_and_algo_rotation_full_lifecycle() {
         const ALGO1: &str = "634D7C6F-581F-47CC-959C-D9265EDAB9B4";
         const ALGO2: &str = "E366503B-B6E5-40A5-BCE1-39001D18D90E";
@@ -480,6 +538,12 @@ mod tests {
                 "<script>window.location.href = 'http://10.0.0.9/login';</script>"
             ),
             Some("http://10.0.0.9/login".into())
+        );
+        assert_eq!(
+            extract_html_redirect(
+                "<script>window.location.href = '/qs/index.jsp' + location.search;</script>"
+            ),
+            None
         );
         let cfg = extract_portal_econfig(
             "<!--//config.campus.js.chinatelecom.com\n<ticket-url><![CDATA[http://14.146.227.141:7001/ticket.cgi?wlanuserip=1.1.1.1&wlanacip=2.2.2.2]]></ticket-url>\n//config.campus.js.chinatelecom.com-->",
