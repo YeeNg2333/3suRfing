@@ -4,8 +4,8 @@ use std::sync::mpsc as std_mpsc;
 use std::time::Duration;
 
 use core_auth::protocol::{
-    ActiveSession, DEFAULT_AUTH_SERVERS, DEFAULT_PROBE_URLS, LogoutState, PortalParams,
-    StudentClient,
+    ActiveSession, DEFAULT_AUTH_SERVERS, DEFAULT_PORTAL_IP, DEFAULT_PROBE_URLS, LogoutState,
+    PortalParams, StudentClient, local_ipv4_toward,
 };
 use core_auth::teacher::{
     AuthMode, ResolvedAuthMode, TeacherClient, TeacherSession, resolve_auth_mode,
@@ -255,8 +255,30 @@ impl SharedState {
                     self.ocr = Some(recognizer);
                 }
 
+                let target_ip = esurfing_url
+                    .split(':')
+                    .next()
+                    .and_then(|h| h.parse::<std::net::Ipv4Addr>().ok())
+                    .unwrap_or(DEFAULT_PORTAL_IP);
+                let local_ip = local_ipv4_toward(target_ip);
+                Self::log(
+                    ui_tx,
+                    format!("本机出口 IP: {local_ip:?}，配置的用户 IP: {wlanuserip}"),
+                );
+                if let Some(ip) = local_ip
+                    && ip.to_string() != wlanuserip
+                {
+                    Self::log(
+                        ui_tx,
+                        "⚠ 配置的用户 IP 与本机出口 IP 不一致，若登录失败将自动改用本机 IP 重试",
+                    );
+                }
+
                 const MAX_CAPTCHA_ATTEMPTS: usize = 3;
-                for attempt in 1..=MAX_CAPTCHA_ATTEMPTS {
+                let mut attempt: usize = 0;
+                let mut swapped_ip = false;
+                loop {
+                    attempt += 1;
                     self.teacher.reset_session();
                     Self::log(
                         ui_tx,
@@ -304,6 +326,17 @@ impl SharedState {
                         .await
                     {
                         Ok(session) => {
+                            if swapped_ip {
+                                let _ = ui_tx.send(UiUpdate::PortalDetected(PortalParams {
+                                    portal_url: esurfing_url.clone(),
+                                    wlanuserip: wlanuserip.clone(),
+                                    wlanacip: wlanacip.clone(),
+                                    school_id: String::new(),
+                                    school_domain: String::new(),
+                                    area: String::new(),
+                                    discovered_servers: vec![],
+                                }));
+                            }
                             Self::log(ui_tx, "教师端登录成功");
                             self.active = Some(ActiveKind::Teacher(session));
                             return Ok(None);
@@ -320,11 +353,21 @@ impl SharedState {
                                 );
                                 continue;
                             }
+                            if code == "11010000"
+                                && !swapped_ip
+                                && let Some(ip) = local_ip
+                                && ip.to_string() != wlanuserip
+                            {
+                                Self::log(ui_tx, format!("11010000：改用本机出口 IP {ip} 重试..."));
+                                wlanuserip = ip.to_string();
+                                swapped_ip = true;
+                                continue;
+                            }
                             if code == "11010000" {
                                 return Err(LoginFailure {
                                     kind: core_auth::protocol::AuthErrorKind::Transient,
                                     message: format!(
-                                        "{code}: {info}（当前 AC IP 或用户 IP 与网关会话不匹配，请清空设置页 IP 后重新自动探测）"
+                                        "{code}: {info}（BRAS 无该 IP 的待认证会话：请确认本机未通过其他客户端/设备登录、未开启代理/VPN，且用户 IP 为本机校园网 IP {local_ip:?}）"
                                     ),
                                 });
                             }
@@ -349,11 +392,6 @@ impl SharedState {
                         }
                     }
                 }
-
-                Err(LoginFailure {
-                    kind: core_auth::protocol::AuthErrorKind::Transient,
-                    message: "验证码重试次数已耗尽".into(),
-                })
             }
         }
     }

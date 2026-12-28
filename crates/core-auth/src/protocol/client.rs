@@ -1,4 +1,4 @@
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -23,14 +23,30 @@ use super::xml::{
 pub const MACOS_USER_AGENT: &str = "CCTP/macdy/5019";
 pub const MACOS_OSTAG: &str = "macOS,14.4";
 pub const DEFAULT_AUTH_SERVERS: [&str; 2] = ["14.146.227.141:7001", "121.8.177.212:7001"];
-pub const DEFAULT_PROBE_URLS: [&str; 6] = [
+pub const DEFAULT_PORTAL_IP: Ipv4Addr = Ipv4Addr::new(125, 88, 59, 131);
+pub const DEFAULT_PROBE_URLS: [&str; 7] = [
     "http://189.cn/",
     "http://captive.apple.com/hotspot-detect.html",
     "http://www.msftconnecttest.com/connecttest.txt",
     "http://wifi.vivo.com.cn/generate_204",
     "http://connect.rom.miui.com/generate_204",
     "http://connectivitycheck.platform.hicloud.com/generate_204",
+    "http://202.69.4.32/generate_204",
 ];
+
+/// Local IPv4 the OS would use to reach `target` (UDP connect, no packets sent).
+pub fn local_ipv4_toward(target: Ipv4Addr) -> Option<Ipv4Addr> {
+    let sock = UdpSocket::bind(("0.0.0.0", 0)).ok()?;
+    sock.connect((target, 80)).ok()?;
+    match sock.local_addr().ok()?.ip() {
+        IpAddr::V4(v4) if !v4.is_unspecified() => Some(v4),
+        _ => None,
+    }
+}
+
+fn is_fake_ip(ip: &IpAddr) -> bool {
+    matches!(ip, IpAddr::V4(v4) if v4.octets()[0] == 198 && (v4.octets()[1] & 0xFE) == 18)
+}
 
 const PROBE_REQ_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_REDIRECT_HOPS: usize = 8;
@@ -269,6 +285,13 @@ impl StudentClient {
     {
         let identity = SessionIdentity::random_macos();
         let mut missing_param: Option<&'static str> = None;
+        let mut all_failed_with_error = !probe_urls.is_empty();
+
+        let ip_to_portal = local_ipv4_toward(DEFAULT_PORTAL_IP);
+        let ip_to_public = local_ipv4_toward(Ipv4Addr::new(114, 114, 114, 114));
+        trace(format!(
+            "[诊断] 本机出口 IP（→门户 125.88.59.131）: {ip_to_portal:?}，（→公网 114.114.114.114）: {ip_to_public:?}"
+        ));
 
         for &probe in probe_urls {
             let mut school_id = String::new();
@@ -281,6 +304,31 @@ impl StudentClient {
             } else {
                 None
             };
+
+            if let Ok(parsed) = Url::parse(probe)
+                && let Some(host) = parsed.host_str()
+                && host.parse::<IpAddr>().is_err()
+            {
+                match tokio::time::timeout(
+                    Duration::from_secs(2),
+                    tokio::net::lookup_host((host, 80)),
+                )
+                .await
+                {
+                    Ok(Ok(iter)) => {
+                        let addrs: Vec<SocketAddr> = iter.collect();
+                        trace(format!("[诊断] DNS {host} -> {addrs:?}"));
+                        if addrs.iter().any(|a| is_fake_ip(&a.ip())) {
+                            trace(format!(
+                                "[诊断] {host} 解析到 198.18.0.0/15（疑似 Clash 等代理/TUN 的 fake-ip），请关闭代理或 TUN 模式后重试"
+                            ));
+                        }
+                    }
+                    _ => {
+                        trace(format!("[诊断] DNS {host} 解析失败/超时"));
+                    }
+                }
+            }
 
             trace(format!("[探测] 请求探测地址: {probe}"));
             let resp = match self
@@ -305,6 +353,7 @@ impl StudentClient {
                     continue;
                 }
             };
+            all_failed_with_error = false;
 
             capture_school_headers(
                 resp.headers(),
@@ -594,6 +643,10 @@ impl StudentClient {
                 (Some(_), None) => missing_param = Some("wlanacip"),
             }
             trace("[探测] 当前探测地址未获取到完整校园网参数，尝试下一个探测地址...".into());
+        }
+
+        if all_failed_with_error {
+            trace("[诊断] 所有外网探测均超时/失败：网关未返回认证重定向。可能原因：①已在其他设备/客户端登录本账号或本机已认证 ②本机运行了代理/VPN/TUN ③网线/无线未连到校园网认证网段".into());
         }
 
         Err(missing_param.map_or(

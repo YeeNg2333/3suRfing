@@ -7,8 +7,8 @@ use thiserror::Error;
 use crate::cipher::CipherError;
 
 pub use client::{
-    ActiveSession, DEFAULT_AUTH_SERVERS, DEFAULT_PROBE_URLS, LogoutState, PortalParams,
-    SessionIdentity, StudentClient,
+    ActiveSession, DEFAULT_AUTH_SERVERS, DEFAULT_PORTAL_IP, DEFAULT_PROBE_URLS, LogoutState,
+    PortalParams, SessionIdentity, StudentClient, local_ipv4_toward,
 };
 pub use error_code::AuthErrorKind;
 
@@ -549,5 +549,13 @@ mod tests {
             "<!--//config.campus.js.chinatelecom.com\n<ticket-url><![CDATA[http://14.146.227.141:7001/ticket.cgi?wlanuserip=1.1.1.1&wlanacip=2.2.2.2]]></ticket-url>\n//config.campus.js.chinatelecom.com-->",
         );
         assert_eq!(cfg.cluster_servers, vec!["14.146.227.141:7001"]);
+    }
+
+    #[test]
+    fn local_ipv4_toward_loopback() {
+        assert_eq!(
+            local_ipv4_toward(std::net::Ipv4Addr::LOCALHOST),
+            Some(std::net::Ipv4Addr::LOCALHOST)
+        );
     }
 }
