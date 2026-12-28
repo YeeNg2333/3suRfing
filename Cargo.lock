@@ -180,6 +180,7 @@ dependencies = [
  "base64 0.22.1",
  "core-auth",
  "dirs",
+ "embed-resource",
  "gpui",
  "gpui_platform",
  "image",
