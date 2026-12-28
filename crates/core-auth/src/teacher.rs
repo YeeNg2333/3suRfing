@@ -144,9 +144,8 @@ impl TeacherClient {
             .trim_start_matches("http://")
             .trim_start_matches("https://")
             .trim_end_matches('/');
-        let page_url = format!(
-            "http://{host}/qs/index_gz.jsp?wlanacip={wlanacip}&wlanuserip={wlanuserip}"
-        );
+        let page_url =
+            format!("http://{host}/qs/index_gz.jsp?wlanacip={wlanacip}&wlanuserip={wlanuserip}");
         let page_html = self
             .http
             .get(&page_url)
@@ -196,12 +195,9 @@ impl TeacherClient {
             .trim_end_matches('/');
         let login_key = encrypt_login_payload(username, password, captcha)?;
         let login_url = format!("http://{host}/ajax/login");
-        let referer = format!(
-            "http://{host}/qs/index_gz.jsp?wlanacip={wlanacip}&wlanuserip={wlanuserip}"
-        );
-        let form = format!(
-            "loginKey={login_key}&wlanuserip={wlanuserip}&wlanacip={wlanacip}"
-        );
+        let referer =
+            format!("http://{host}/qs/index_gz.jsp?wlanacip={wlanacip}&wlanuserip={wlanuserip}");
+        let form = format!("loginKey={login_key}&wlanuserip={wlanuserip}&wlanacip={wlanacip}");
 
         let resp = self
             .http
@@ -253,7 +249,10 @@ impl TeacherClient {
     /// Log out a teacher session via `/ajax/logout` using the session `signature` cookie.
     pub async fn logout(&self, session: &TeacherSession) -> Result<(), TeacherError> {
         let logout_url = format!("http://{}/ajax/logout", session.esurfing_url);
-        let cookie = format!("signature={}; loginUser={}", session.signature, session.username);
+        let cookie = format!(
+            "signature={}; loginUser={}",
+            session.signature, session.username
+        );
         let body = format!(
             "wlanuserip={}&wlanacip={}",
             session.wlanuserip, session.wlanacip
@@ -325,39 +324,39 @@ mod tests {
                     let first_line = req.lines().next().unwrap_or("");
                     let path = first_line.split_whitespace().nth(1).unwrap_or("");
 
-                    let (status, headers, body): (&str, Vec<String>, Vec<u8>) =
-                        if path.starts_with("/qs/index_gz.jsp") {
-                            (
-                                "200 OK",
-                                vec!["Set-Cookie: JSESSIONID=abc; Path=/".into()],
-                                b"<img src='/common/image_code.jsp?time=123456'>".to_vec(),
-                            )
-                        } else if path.starts_with("/common/image_code.jsp") {
-                            ("200 OK", vec![], b"FAKEPNG".to_vec())
-                        } else if path == "/ajax/login" {
-                            let body = format!(
-                                "{{\"resultCode\":\"{login_code}\",\"resultInfo\":\"test\"}}"
-                            );
-                            (
-                                "200 OK",
-                                vec!["Set-Cookie: signature=sig999; Path=/".into()],
-                                body.into_bytes(),
-                            )
-                        } else if path == "/ajax/logout" {
-                            let has_cookie = req.lines().any(|l| {
-                                l.to_ascii_lowercase().starts_with("cookie:")
-                                    && l.contains("signature=sig999")
-                                    && l.contains("loginUser=t1001")
-                            });
-                            saw.store(has_cookie, Ordering::SeqCst);
-                            (
-                                "200 OK",
-                                vec![],
-                                b"{\"resultCode\":\"0\",\"resultInfo\":\"ok\"}".to_vec(),
-                            )
-                        } else {
-                            ("404 Not Found", vec![], Vec::new())
-                        };
+                    let (status, headers, body): (&str, Vec<String>, Vec<u8>) = if path
+                        .starts_with("/qs/index_gz.jsp")
+                    {
+                        (
+                            "200 OK",
+                            vec!["Set-Cookie: JSESSIONID=abc; Path=/".into()],
+                            b"<img src='/common/image_code.jsp?time=123456'>".to_vec(),
+                        )
+                    } else if path.starts_with("/common/image_code.jsp") {
+                        ("200 OK", vec![], b"FAKEPNG".to_vec())
+                    } else if path == "/ajax/login" {
+                        let body =
+                            format!("{{\"resultCode\":\"{login_code}\",\"resultInfo\":\"test\"}}");
+                        (
+                            "200 OK",
+                            vec!["Set-Cookie: signature=sig999; Path=/".into()],
+                            body.into_bytes(),
+                        )
+                    } else if path == "/ajax/logout" {
+                        let has_cookie = req.lines().any(|l| {
+                            l.to_ascii_lowercase().starts_with("cookie:")
+                                && l.contains("signature=sig999")
+                                && l.contains("loginUser=t1001")
+                        });
+                        saw.store(has_cookie, Ordering::SeqCst);
+                        (
+                            "200 OK",
+                            vec![],
+                            b"{\"resultCode\":\"0\",\"resultInfo\":\"ok\"}".to_vec(),
+                        )
+                    } else {
+                        ("404 Not Found", vec![], Vec::new())
+                    };
 
                     let mut resp = format!(
                         "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n",
@@ -377,10 +376,22 @@ mod tests {
 
     #[test]
     fn mode_resolution_and_rsa_overflow() {
-        assert_eq!(resolve_auth_mode(AuthMode::Auto, "t12345"), ResolvedAuthMode::Teacher);
-        assert_eq!(resolve_auth_mode(AuthMode::Auto, "2024001"), ResolvedAuthMode::Student);
-        assert_eq!(resolve_auth_mode(AuthMode::Teacher, "2024001"), ResolvedAuthMode::Teacher);
-        assert_eq!(resolve_auth_mode(AuthMode::Student, "t12345"), ResolvedAuthMode::Student);
+        assert_eq!(
+            resolve_auth_mode(AuthMode::Auto, "t12345"),
+            ResolvedAuthMode::Teacher
+        );
+        assert_eq!(
+            resolve_auth_mode(AuthMode::Auto, "2024001"),
+            ResolvedAuthMode::Student
+        );
+        assert_eq!(
+            resolve_auth_mode(AuthMode::Teacher, "2024001"),
+            ResolvedAuthMode::Teacher
+        );
+        assert_eq!(
+            resolve_auth_mode(AuthMode::Student, "t12345"),
+            ResolvedAuthMode::Student
+        );
 
         let ct = encrypt_login_payload("t1001", "secret", "ab12").unwrap();
         assert_eq!(ct.len(), 256); // 1024-bit RSA -> 128 bytes -> 256 hex chars
@@ -399,7 +410,10 @@ mod tests {
             let host = spawn_teacher_mock(code, Arc::clone(&saw_cookie)).await;
             let client = TeacherClient::new(Duration::from_secs(2)).unwrap();
 
-            let img = client.fetch_captcha(&host, "10.0.0.1", "10.0.0.2").await.unwrap();
+            let img = client
+                .fetch_captcha(&host, "10.0.0.1", "10.0.0.2")
+                .await
+                .unwrap();
             assert_eq!(img, b"FAKEPNG");
 
             let session = client

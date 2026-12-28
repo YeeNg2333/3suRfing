@@ -124,7 +124,10 @@ mod tests {
             for &plain in &cases {
                 let enc = cipher.encrypt(plain);
                 assert!(!enc.is_empty());
-                assert!(enc.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_lowercase()));
+                assert!(
+                    enc.bytes()
+                        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_lowercase())
+                );
                 let dec = lower_cipher.decrypt(&enc).expect("decrypt round-trip");
                 assert_eq!(dec, plain, "mismatch for {algo_id} on {plain:?}");
             }
@@ -201,7 +204,10 @@ mod tests {
         assert_eq!(extract_algo_id_from_zsm(&fallback).unwrap(), expected);
 
         // Invalid ZSM
-        assert_eq!(extract_algo_id_from_zsm(b"001"), Err(CipherError::InvalidZsm));
+        assert_eq!(
+            extract_algo_id_from_zsm(b"001"),
+            Err(CipherError::InvalidZsm)
+        );
         assert_eq!(
             extract_algo_id_from_zsm(b"001\x03abc\x02xy"),
             Err(CipherError::InvalidZsm)

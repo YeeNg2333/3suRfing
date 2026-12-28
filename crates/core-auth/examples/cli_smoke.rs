@@ -4,9 +4,7 @@ use core_auth::protocol::{DEFAULT_AUTH_SERVERS, DEFAULT_PROBE_URLS, PortalParams
 use core_auth::teacher::{AuthMode, ResolvedAuthMode, TeacherClient, resolve_auth_mode};
 
 fn arg_value(args: &[String], flag: &str) -> Option<String> {
-    args.windows(2)
-        .find(|w| w[0] == flag)
-        .map(|w| w[1].clone())
+    args.windows(2).find(|w| w[0] == flag).map(|w| w[1].clone())
 }
 
 #[tokio::main]
@@ -31,10 +29,7 @@ async fn main() {
         ResolvedAuthMode::Student => {
             let client = StudentClient::new(Duration::from_secs(5), Duration::from_secs(10))
                 .expect("student client");
-            let mut portal = match (
-                arg_value(&args, "--ip"),
-                arg_value(&args, "--acip"),
-            ) {
+            let mut portal = match (arg_value(&args, "--ip"), arg_value(&args, "--acip")) {
                 (Some(ip), Some(acip)) => PortalParams {
                     portal_url: String::new(),
                     wlanuserip: ip,
@@ -53,7 +48,10 @@ async fn main() {
                 portal.wlanuserip = ip;
             }
             let servers: Vec<String> = if portal.discovered_servers.is_empty() {
-                DEFAULT_AUTH_SERVERS.iter().map(|s| (*s).to_string()).collect()
+                DEFAULT_AUTH_SERVERS
+                    .iter()
+                    .map(|s| (*s).to_string())
+                    .collect()
             } else {
                 portal.discovered_servers.clone()
             };
@@ -61,7 +59,10 @@ async fn main() {
                 .login_with_failover(&portal, &user, &pass, &servers)
                 .await
                 .expect("student login");
-            println!("Student login OK via {} (ticket={})", session.server_base, session.ticket);
+            println!(
+                "Student login OK via {} (ticket={})",
+                session.server_base, session.ticket
+            );
             let _ = client.term(&session).await;
         }
         ResolvedAuthMode::Teacher => {
@@ -74,7 +75,10 @@ async fn main() {
                 .login(&portal_host, &acip, &ip, &user, &pass, &captcha)
                 .await
                 .expect("teacher login");
-            println!("Teacher login OK (signature={} chars)", session.signature.len());
+            println!(
+                "Teacher login OK (signature={} chars)",
+                session.signature.len()
+            );
             let _ = client.logout(&session).await;
         }
     }

@@ -10,8 +10,16 @@ use tokio::sync::{mpsc, watch};
 use crate::protocol::AuthErrorKind;
 
 pub const DEFAULT_CONNECTIVITY_PROBES: &[(&str, u16, &str)] = &[
-    ("http://www.msftconnecttest.com/connecttest.txt", 200, "HEAD"),
-    ("http://connectivitycheck.gstatic.com/generate_204", 204, "GET"),
+    (
+        "http://www.msftconnecttest.com/connecttest.txt",
+        200,
+        "HEAD",
+    ),
+    (
+        "http://connectivitycheck.gstatic.com/generate_204",
+        204,
+        "GET",
+    ),
     ("http://www.google.cn/generate_204", 204, "GET"),
     ("http://captive.apple.com/hotspot-detect.html", 200, "HEAD"),
     ("http://connect.rom.miui.com/generate_204", 204, "GET"),
@@ -177,16 +185,25 @@ pub async fn run_watchdog<B: AuthBackend>(
                     match backend.heartbeat().await {
                         Ok(next_in) => {
                             next_heartbeat = Some(Instant::now() + next_in);
-                            emit_log(&events_tx, format!("心跳保活成功，{} 秒后再次发送", next_in.as_secs()));
+                            emit_log(
+                                &events_tx,
+                                format!("心跳保活成功，{} 秒后再次发送", next_in.as_secs()),
+                            );
                         }
                         Err(err) if err.kind.stops_failover() => {
-                            emit_log(&events_tx, format!("心跳被拒绝 ({}): 准备重新认证", err.message));
+                            emit_log(
+                                &events_tx,
+                                format!("心跳被拒绝 ({}): 准备重新认证", err.message),
+                            );
                             is_connected = false;
                             next_heartbeat = None;
                             emit_state(&events_tx, SessionState::Disconnected);
                         }
                         Err(err) => {
-                            emit_log(&events_tx, format!("心跳暂未成功 ({}): 将继续重试", err.message));
+                            emit_log(
+                                &events_tx,
+                                format!("心跳暂未成功 ({}): 将继续重试", err.message),
+                            );
                             next_heartbeat = Some(Instant::now() + config.check_interval);
                         }
                     }
@@ -266,8 +283,8 @@ pub async fn run_watchdog<B: AuthBackend>(
                                 .copied()
                                 .unwrap_or(config.rate_limit_cooldown)
                         } else {
-                            let idx = retry_attempt
-                                .min(config.backoff_schedule.len().saturating_sub(1));
+                            let idx =
+                                retry_attempt.min(config.backoff_schedule.len().saturating_sub(1));
                             retry_attempt += 1;
                             config
                                 .backoff_schedule
@@ -467,10 +484,7 @@ mod tests {
 
         let mut saw_fatal = false;
         while let Ok(ev) = rx.try_recv() {
-            if matches!(
-                ev,
-                WatchdogEvent::StateChanged(SessionState::FatalError(_))
-            ) {
+            if matches!(ev, WatchdogEvent::StateChanged(SessionState::FatalError(_))) {
                 saw_fatal = true;
             }
         }

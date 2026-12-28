@@ -89,7 +89,10 @@ impl CaptchaRecognizer {
             .model_for_proto_model(&self.proto)
             .map_err(|e| OcrError::ModelLoad(e.to_string()))?;
         model
-            .set_input_fact(0, f32::fact([1usize, 1, target_h as usize, target_w as usize]).into())
+            .set_input_fact(
+                0,
+                f32::fact([1usize, 1, target_h as usize, target_w as usize]).into(),
+            )
             .map_err(|e| OcrError::ModelLoad(e.to_string()))?;
 
         let runnable = model
@@ -179,7 +182,11 @@ fn read_f32_vec(t: &TensorProto) -> Result<Vec<f32>, String> {
         return Ok(t.float_data.clone());
     }
     if !t.raw_data.len().is_multiple_of(4) {
-        return Err(format!("raw_data length {} not divisible by 4 for {}", t.raw_data.len(), t.name));
+        return Err(format!(
+            "raw_data length {} not divisible by 4 for {}",
+            t.raw_data.len(),
+            t.name
+        ));
     }
     Ok(t.raw_data
         .as_chunks::<4>()
@@ -205,11 +212,21 @@ fn read_q_as_f32_vec(t: &TensorProto) -> Result<Vec<f32>, String> {
                 Ok(t.raw_data.iter().map(|&b| b as i8 as f32).collect())
             }
         }
-        other => Err(format!("unsupported quantized data_type {other} for {}", t.name)),
+        other => Err(format!(
+            "unsupported quantized data_type {other} for {}",
+            t.name
+        )),
     }
 }
 
-fn resolve_param(values: &[f32], num_dir: usize, g4: usize, d: usize, g: usize, name: &str) -> Result<f32, String> {
+fn resolve_param(
+    values: &[f32],
+    num_dir: usize,
+    g4: usize,
+    d: usize,
+    g: usize,
+    name: &str,
+) -> Result<f32, String> {
     if values.len() == 1 {
         Ok(values[0])
     } else if values.len() == num_dir {
@@ -217,7 +234,10 @@ fn resolve_param(values: &[f32], num_dir: usize, g4: usize, d: usize, g: usize, 
     } else if values.len() == num_dir * g4 {
         Ok(values[d * g4 + g])
     } else {
-        Err(format!("unexpected param length {} for {name}", values.len()))
+        Err(format!(
+            "unexpected param length {} for {name}",
+            values.len()
+        ))
     }
 }
 
@@ -228,7 +248,10 @@ fn dequant_transpose_lstm_weight(
     new_name: String,
 ) -> Result<TensorProto, String> {
     if w_q.dims.len() != 3 {
-        return Err(format!("expected 3D LSTM weight {}, got {:?}", w_q.name, w_q.dims));
+        return Err(format!(
+            "expected 3D LSTM weight {}, got {:?}",
+            w_q.name, w_q.dims
+        ));
     }
     let num_dir = w_q.dims[0] as usize;
     let k = w_q.dims[1] as usize;
@@ -379,10 +402,18 @@ mod tests {
     fn render_digits_png(text: &str) -> Vec<u8> {
         let glyph = |ch: char| -> [&'static str; 7] {
             match ch {
-                '3' => ["11110", "00001", "00001", "01110", "00001", "00001", "11110"],
-                '8' => ["01110", "10001", "10001", "01110", "10001", "10001", "01110"],
-                '5' => ["11111", "10000", "10000", "11110", "00001", "00001", "11110"],
-                '2' => ["01110", "10001", "00001", "00110", "01000", "10000", "11111"],
+                '3' => [
+                    "11110", "00001", "00001", "01110", "00001", "00001", "11110",
+                ],
+                '8' => [
+                    "01110", "10001", "10001", "01110", "10001", "10001", "01110",
+                ],
+                '5' => [
+                    "11111", "10000", "10000", "11110", "00001", "00001", "11110",
+                ],
+                '2' => [
+                    "01110", "10001", "00001", "00110", "01000", "10000", "11111",
+                ],
                 _ => panic!("unsupported glyph"),
             }
         };
@@ -427,7 +458,10 @@ mod tests {
     fn invalid_image_bytes_return_err_without_panic() {
         let ocr = CaptchaRecognizer::new().expect("load embedded model");
         assert!(matches!(ocr.recognize(&[]), Err(OcrError::InvalidImage(_))));
-        assert!(matches!(ocr.recognize(b"not an image"), Err(OcrError::InvalidImage(_))));
+        assert!(matches!(
+            ocr.recognize(b"not an image"),
+            Err(OcrError::InvalidImage(_))
+        ));
         assert!(matches!(
             ocr.recognize(b"\x89PNG\r\n\x1a\ntruncated"),
             Err(OcrError::InvalidImage(_))

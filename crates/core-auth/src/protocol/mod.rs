@@ -52,9 +52,9 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
+    use super::xml::{escape_xml, extract_html_redirect, extract_portal_econfig, extract_xml_tag};
     use super::*;
     use crate::cipher::Cipher;
-    use super::xml::{escape_xml, extract_html_redirect, extract_portal_econfig, extract_xml_tag};
 
     fn make_zsm(algo_id: &str) -> Vec<u8> {
         let mut z = b"001".to_vec();
@@ -115,7 +115,10 @@ mod tests {
         extra_headers: &[(&str, &str)],
         body: &[u8],
     ) {
-        let mut resp = format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n", body.len());
+        let mut resp = format!(
+            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n",
+            body.len()
+        );
         for &(k, v) in extra_headers {
             resp.push_str(&format!("{k}: {v}\r\n"));
         }
@@ -276,7 +279,8 @@ mod tests {
         assert_eq!(next_interval, 170);
 
         // Verify LogoutState save/load/clear
-        let tmp_state = std::env::temp_dir().join(format!("3surfing_logout_{}.json", uuid::Uuid::new_v4()));
+        let tmp_state =
+            std::env::temp_dir().join(format!("3surfing_logout_{}.json", uuid::Uuid::new_v4()));
         let ls = LogoutState::from_session(&session);
         ls.save(&tmp_state).unwrap();
         let loaded = LogoutState::load(&tmp_state).unwrap().unwrap();
@@ -296,7 +300,12 @@ mod tests {
                 ("200 OK".into(), vec![], make_zsm(ALGO1))
             } else if path.starts_with("/ticket.cgi") {
                 let c = Cipher::from_algo_id(ALGO1).unwrap();
-                ("200 OK".into(), vec![], c.encrypt("<response><ticket>T</ticket></response>").into_bytes())
+                (
+                    "200 OK".into(),
+                    vec![],
+                    c.encrypt("<response><ticket>T</ticket></response>")
+                        .into_bytes(),
+                )
             } else {
                 (
                     "401 Unauthorized".into(),
@@ -346,17 +355,26 @@ mod tests {
 
     #[test]
     fn xml_escape_malformed_and_html_redirect_helpers() {
-        assert_eq!(escape_xml("a&b<c>d\"e'f"), "a&amp;b&lt;c&gt;d&quot;e&apos;f");
+        assert_eq!(
+            escape_xml("a&b<c>d\"e'f"),
+            "a&amp;b&lt;c&gt;d&quot;e&apos;f"
+        );
         assert!(matches!(
             extract_xml_tag("<response><ticket>unclosed", "ticket"),
             Err(ProtocolError::InvalidXml(_))
         ));
         assert_eq!(
-            extract_xml_tag("<response><url><![CDATA[http://1.2.3.4:7001/keep.cgi]]></url></response>", "url").unwrap(),
+            extract_xml_tag(
+                "<response><url><![CDATA[http://1.2.3.4:7001/keep.cgi]]></url></response>",
+                "url"
+            )
+            .unwrap(),
             Some("http://1.2.3.4:7001/keep.cgi".into())
         );
         assert_eq!(
-            extract_html_redirect("<script>window.location.href = 'http://10.0.0.9/login';</script>"),
+            extract_html_redirect(
+                "<script>window.location.href = 'http://10.0.0.9/login';</script>"
+            ),
             Some("http://10.0.0.9/login".into())
         );
         let cfg = extract_portal_econfig(

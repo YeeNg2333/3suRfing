@@ -153,7 +153,10 @@ mod tests {
         let wrong_key = derive_key("FFFFFFFF-1234-1234-1234-1234567890AB");
 
         let token = encrypt_secret("p@ssword&中文!", &key).expect("encrypt");
-        assert_eq!(decrypt_secret(&token, &key).expect("decrypt"), "p@ssword&中文!");
+        assert_eq!(
+            decrypt_secret(&token, &key).expect("decrypt"),
+            "p@ssword&中文!"
+        );
         assert!(matches!(
             decrypt_secret(&token, &wrong_key),
             Err(PlatformError::DecryptFailed)

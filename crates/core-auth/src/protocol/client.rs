@@ -66,12 +66,7 @@ impl SessionIdentity {
             host_name: hex::encode(host_bytes),
             mac_addr: format!(
                 "{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
-                mac_bytes[0],
-                mac_bytes[1],
-                mac_bytes[2],
-                mac_bytes[3],
-                mac_bytes[4],
-                mac_bytes[5]
+                mac_bytes[0], mac_bytes[1], mac_bytes[2], mac_bytes[3], mac_bytes[4], mac_bytes[5]
             ),
             user_agent: MACOS_USER_AGENT.to_string(),
             ostag: MACOS_OSTAG.to_string(),
@@ -136,8 +131,7 @@ impl LogoutState {
 
     pub fn save(&self, path: &Path) -> Result<(), ProtocolError> {
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| ProtocolError::Io(e.to_string()))?;
+            std::fs::create_dir_all(parent).map_err(|e| ProtocolError::Io(e.to_string()))?;
         }
         let json = serde_json::to_string(self).map_err(|e| ProtocolError::Io(e.to_string()))?;
         let tmp = path.with_extension("tmp");
@@ -222,7 +216,12 @@ impl StudentClient {
                 Err(_) => continue,
             };
 
-            capture_school_headers(resp.headers(), &mut school_id, &mut school_domain, &mut area);
+            capture_school_headers(
+                resp.headers(),
+                &mut school_id,
+                &mut school_domain,
+                &mut area,
+            );
             let status = resp.status().as_u16();
             if matches!(status, 301 | 302 | 303 | 307 | 308) {
                 if let Some(loc) = resp.headers().get(LOCATION).and_then(|v| v.to_str().ok())
@@ -258,7 +257,12 @@ impl StudentClient {
                 .await
                 .map_err(|e| ProtocolError::Http(e.to_string()))?;
 
-            capture_school_headers(resp.headers(), &mut school_id, &mut school_domain, &mut area);
+            capture_school_headers(
+                resp.headers(),
+                &mut school_id,
+                &mut school_domain,
+                &mut area,
+            );
             let status = resp.status().as_u16();
             if matches!(status, 301 | 302 | 303 | 307 | 308) {
                 let loc = resp
@@ -392,13 +396,7 @@ impl StudentClient {
             .await?;
 
         let (algo_id, cipher, ticket) = self
-            .get_ticket(
-                &ticket_url,
-                &mut identity,
-                algo_id,
-                cipher,
-                portal,
-            )
+            .get_ticket(&ticket_url, &mut identity, algo_id, cipher, portal)
             .await?;
 
         let local_time = format_local_time();
@@ -588,7 +586,9 @@ impl StudentClient {
             return Err(server_error_from_response(&resp));
         }
 
-        let plain = session.cipher.decrypt(&String::from_utf8_lossy(&resp.body))?;
+        let plain = session
+            .cipher
+            .decrypt(&String::from_utf8_lossy(&resp.body))?;
         let interval_raw = extract_xml_tag(&plain, "interval")?
             .ok_or_else(|| ProtocolError::InvalidXml("missing <interval>".into()))?;
         let interval = adjust_keep_retry(

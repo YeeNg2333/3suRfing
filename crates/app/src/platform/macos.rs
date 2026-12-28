@@ -66,7 +66,11 @@ pub fn read_hardware_uuid() -> Result<String, PlatformError> {
             return Err(PlatformError::MachineIdUnavailable);
         }
 
-        let cf_key = CFStringCreateWithCString(std::ptr::null(), key_name.as_ptr(), K_CF_STRING_ENCODING_UTF8);
+        let cf_key = CFStringCreateWithCString(
+            std::ptr::null(),
+            key_name.as_ptr(),
+            K_CF_STRING_ENCODING_UTF8,
+        );
         if cf_key.is_null() {
             IOObjectRelease(service);
             return Err(PlatformError::MachineIdUnavailable);

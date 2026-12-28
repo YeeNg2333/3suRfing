@@ -318,8 +318,7 @@ fn find_ascii_ci(haystack: &str, needle: &str) -> Option<usize> {
     if n.is_empty() || n.len() > h.len() {
         return None;
     }
-    h.windows(n.len())
-        .position(|w| w.eq_ignore_ascii_case(n))
+    h.windows(n.len()).position(|w| w.eq_ignore_ascii_case(n))
 }
 
 /// Extract `<meta http-equiv="refresh">` or common JS redirect target from HTML.
@@ -337,8 +336,7 @@ pub fn extract_html_redirect(html: &str) -> Option<String> {
         if find_ascii_ci(tag, "refresh").is_some()
             && let Some(url_pos) = find_ascii_ci(tag, "url=")
         {
-            let rest = tag[url_pos + 4..]
-                .trim_start_matches([' ', '\t', '\'', '"']);
+            let rest = tag[url_pos + 4..].trim_start_matches([' ', '\t', '\'', '"']);
             let end = rest
                 .find(['\'', '"', '\r', '\n', '>', ' '])
                 .unwrap_or(rest.len());
@@ -364,8 +362,7 @@ pub fn extract_html_redirect(html: &str) -> Option<String> {
     ];
     for pattern in JS_PATTERNS {
         if let Some(pos) = find_ascii_ci(html, pattern) {
-            let rest = html[pos + pattern.len()..]
-                .trim_start_matches([' ', '\t', '=', '(']);
+            let rest = html[pos + pattern.len()..].trim_start_matches([' ', '\t', '=', '(']);
             let mut chars = rest.chars();
             let quote = match chars.next() {
                 Some(q @ ('\'' | '"')) => q,
