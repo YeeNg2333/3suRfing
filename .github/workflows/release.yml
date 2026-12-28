@@ -14,6 +14,10 @@ jobs:
   build-macos:
     runs-on: macos-latest
 
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -29,10 +33,13 @@ jobs:
       - name: Check formatting
         run: cargo fmt --check
 
+      # A pull request already ran both checks, so a tag push only builds the release artifact.
       - name: Run Clippy
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
         run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Run tests
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
         run: cargo test --workspace
 
       - name: Build release binary
@@ -67,6 +74,10 @@ jobs:
   build-windows:
     runs-on: windows-latest
 
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -82,10 +93,13 @@ jobs:
       - name: Check formatting
         run: cargo fmt --check
 
+      # A pull request already ran both checks, so a tag push only builds the release artifact.
       - name: Run Clippy
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
         run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Run tests
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
         run: cargo test --workspace
 
       - name: Build release binary
