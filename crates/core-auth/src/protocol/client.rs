@@ -1,0 +1,876 @@
+use std::net::{IpAddr, SocketAddr};
+use std::path::Path;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use rand::RngCore;
+use reqwest::header::{ACCEPT, CONTENT_TYPE, HeaderMap, HeaderValue, LOCATION, USER_AGENT};
+use reqwest::redirect::Policy;
+use serde::{Deserialize, Serialize};
+use url::Url;
+use uuid::Uuid;
+
+use crate::cipher::{Cipher, cdc_checksum, extract_algo_id_from_zsm};
+
+use super::ProtocolError;
+use super::error_code::{AuthErrorKind, lookup_error_code};
+use super::xml::{
+    build_keep_or_term_xml, build_login_xml, build_ticket_xml, extract_html_redirect,
+    extract_portal_econfig, extract_xml_tag, normalize_auth_server,
+};
+
+pub const MACOS_USER_AGENT: &str = "CCTP/macdy/5019";
+pub const MACOS_OSTAG: &str = "macOS,14.4";
+pub const DEFAULT_AUTH_SERVERS: [&str; 2] = ["14.146.227.141:7001", "121.8.177.212:7001"];
+pub const DEFAULT_PROBE_URLS: [&str; 2] = [
+    "http://connect.rom.miui.com/generate_204",
+    "http://connectivitycheck.platform.hicloud.com/generate_204",
+];
+
+const MAX_REDIRECT_HOPS: usize = 8;
+const INIT_SESSION_MAX_ATTEMPTS: usize = 24;
+const INIT_SESSION_MAX_NON_ZSM: usize = 3;
+const TICKET_ZSM_MAX_ATTEMPTS: usize = 12;
+
+/// Fixed DNS overrides matching `ESurfingClient-CVersion` `NetClient.c`.
+const FIXED_HOSTS: &[(&str, &[&str])] = &[
+    ("connect.rom.miui.com", &["202.69.4.32", "220.181.104.183"]),
+    (
+        "connectivitycheck.platform.hicloud.com",
+        &["183.61.185.93", "125.88.255.53"],
+    ),
+    ("enet.10000.gd.cn", &["125.88.59.131", "61.140.12.23"]),
+];
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SessionIdentity {
+    pub client_id: String,
+    pub host_name: String,
+    pub mac_addr: String,
+    pub user_agent: String,
+    pub ostag: String,
+}
+
+impl SessionIdentity {
+    pub fn random_macos() -> Self {
+        let mut rng = rand::thread_rng();
+        let mut host_bytes = [0u8; 5];
+        rng.fill_bytes(&mut host_bytes);
+        host_bytes[0] &= 0xFE;
+
+        let mut mac_bytes = [0u8; 6];
+        rng.fill_bytes(&mut mac_bytes);
+        mac_bytes[0] &= 0xFE;
+
+        Self {
+            client_id: Uuid::new_v4().to_string(),
+            host_name: hex::encode(host_bytes),
+            mac_addr: format!(
+                "{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
+                mac_bytes[0],
+                mac_bytes[1],
+                mac_bytes[2],
+                mac_bytes[3],
+                mac_bytes[4],
+                mac_bytes[5]
+            ),
+            user_agent: MACOS_USER_AGENT.to_string(),
+            ostag: MACOS_OSTAG.to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PortalParams {
+    pub portal_url: String,
+    pub wlanuserip: String,
+    pub wlanacip: String,
+    pub school_id: String,
+    pub school_domain: String,
+    pub area: String,
+    pub discovered_servers: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ActiveSession {
+    pub server_base: String,
+    pub algo_id: String,
+    pub cipher: Cipher,
+    pub ticket: String,
+    pub keep_url: String,
+    pub term_url: String,
+    pub keep_retry_secs: u64,
+    pub identity: SessionIdentity,
+    pub client_ip: String,
+    pub ac_ip: String,
+    pub school_id: String,
+    pub school_domain: String,
+    pub area: String,
+    pub authed_at: Instant,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LogoutState {
+    pub algo_id: String,
+    pub term_url: String,
+    pub ticket: String,
+    pub client_ip: String,
+    pub identity: SessionIdentity,
+    pub school_id: String,
+    pub school_domain: String,
+    pub area: String,
+}
+
+impl LogoutState {
+    pub fn from_session(session: &ActiveSession) -> Self {
+        Self {
+            algo_id: session.algo_id.clone(),
+            term_url: session.term_url.clone(),
+            ticket: session.ticket.clone(),
+            client_ip: session.client_ip.clone(),
+            identity: session.identity.clone(),
+            school_id: session.school_id.clone(),
+            school_domain: session.school_domain.clone(),
+            area: session.area.clone(),
+        }
+    }
+
+    pub fn save(&self, path: &Path) -> Result<(), ProtocolError> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| ProtocolError::Io(e.to_string()))?;
+        }
+        let json = serde_json::to_string(self).map_err(|e| ProtocolError::Io(e.to_string()))?;
+        let tmp = path.with_extension("tmp");
+        std::fs::write(&tmp, json).map_err(|e| ProtocolError::Io(e.to_string()))?;
+        std::fs::rename(&tmp, path).map_err(|e| ProtocolError::Io(e.to_string()))?;
+        Ok(())
+    }
+
+    pub fn load(path: &Path) -> Result<Option<Self>, ProtocolError> {
+        match std::fs::read_to_string(path) {
+            Ok(text) => {
+                let state = serde_json::from_str(&text)
+                    .map_err(|e| ProtocolError::Io(format!("invalid logout state: {e}")))?;
+                Ok(Some(state))
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(ProtocolError::Io(e.to_string())),
+        }
+    }
+
+    pub fn clear(path: &Path) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct StudentClient {
+    http: reqwest::Client,
+    op_timeout_secs: u64,
+}
+
+impl StudentClient {
+    pub fn new(connect_timeout: Duration, op_timeout: Duration) -> Result<Self, ProtocolError> {
+        let mut builder = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(Policy::none())
+            .connect_timeout(connect_timeout)
+            .timeout(op_timeout);
+
+        for &(host, ips) in FIXED_HOSTS {
+            let addrs: Vec<SocketAddr> = ips
+                .iter()
+                .filter_map(|ip| ip.parse::<IpAddr>().ok())
+                .map(|ip| SocketAddr::new(ip, 80))
+                .collect();
+            if !addrs.is_empty() {
+                builder = builder.resolve_to_addrs(host, &addrs);
+            }
+        }
+
+        let http = builder
+            .build()
+            .map_err(|e| ProtocolError::Http(e.to_string()))?;
+        Ok(Self {
+            http,
+            op_timeout_secs: op_timeout.as_secs().max(1),
+        })
+    }
+
+    /// Detect the captive portal URL, extract `wlanuserip`/`wlanacip`, school headers, and EConfig nodes.
+    pub async fn detect_portal(&self, probe_urls: &[&str]) -> Result<PortalParams, ProtocolError> {
+        let identity = SessionIdentity::random_macos();
+        let mut current_url: Option<String> = None;
+        let mut school_id = String::new();
+        let mut school_domain = String::new();
+        let mut area = String::new();
+
+        for &probe in probe_urls {
+            let resp = match self
+                .http
+                .get(probe)
+                .header(USER_AGENT, &identity.user_agent)
+                .header(
+                    ACCEPT,
+                    "text/html,text/xml,application/xhtml+xml,application/x-javascript,*/*",
+                )
+                .header("Client-ID", &identity.client_id)
+                .send()
+                .await
+            {
+                Ok(r) => r,
+                Err(_) => continue,
+            };
+
+            capture_school_headers(resp.headers(), &mut school_id, &mut school_domain, &mut area);
+            let status = resp.status().as_u16();
+            if matches!(status, 301 | 302 | 303 | 307 | 308) {
+                if let Some(loc) = resp.headers().get(LOCATION).and_then(|v| v.to_str().ok())
+                    && let Ok(resolved) = resolve_url(probe, loc)
+                {
+                    current_url = Some(resolved);
+                    break;
+                }
+            } else if status == 200
+                && let Ok(body) = resp.text().await
+                && let Some(next_ref) = extract_html_redirect(&body)
+                && let Ok(resolved) = resolve_url(probe, &next_ref)
+            {
+                current_url = Some(resolved);
+                break;
+            }
+        }
+
+        let mut url = current_url.ok_or(ProtocolError::PortalNotFound)?;
+        let mut last_body = String::new();
+
+        for _ in 0..MAX_REDIRECT_HOPS {
+            let resp = self
+                .http
+                .get(&url)
+                .header(USER_AGENT, &identity.user_agent)
+                .header(
+                    ACCEPT,
+                    "text/html,text/xml,application/xhtml+xml,application/x-javascript,*/*",
+                )
+                .header("Client-ID", &identity.client_id)
+                .send()
+                .await
+                .map_err(|e| ProtocolError::Http(e.to_string()))?;
+
+            capture_school_headers(resp.headers(), &mut school_id, &mut school_domain, &mut area);
+            let status = resp.status().as_u16();
+            if matches!(status, 301 | 302 | 303 | 307 | 308) {
+                let loc = resp
+                    .headers()
+                    .get(LOCATION)
+                    .and_then(|v| v.to_str().ok())
+                    .ok_or(ProtocolError::PortalNotFound)?;
+                let next = resolve_url(&url, loc)?;
+                if next == url {
+                    return Err(ProtocolError::PortalNotFound);
+                }
+                url = next;
+                continue;
+            }
+
+            if status == 200 {
+                let body = resp
+                    .text()
+                    .await
+                    .map_err(|e| ProtocolError::Http(e.to_string()))?;
+                if let Some(next_ref) = extract_html_redirect(&body)
+                    && let Ok(next) = resolve_url(&url, &next_ref)
+                    && next != url
+                {
+                    url = next;
+                    continue;
+                }
+                last_body = body;
+                break;
+            }
+
+            return Err(ProtocolError::UnexpectedStatus(status));
+        }
+
+        let econfig = extract_portal_econfig(&last_body);
+        let mut discovered_servers = econfig.cluster_servers;
+        if let Some(norm) = normalize_auth_server(&url)
+            && norm.ends_with(":7001")
+            && !discovered_servers.contains(&norm)
+        {
+            discovered_servers.push(norm);
+        }
+
+        let wlanuserip = extract_query_param(&url, "wlanuserip")
+            .or_else(|| {
+                econfig
+                    .ticket_url
+                    .as_deref()
+                    .and_then(|t| extract_query_param(t, "wlanuserip"))
+            })
+            .ok_or(ProtocolError::MissingPortalParam("wlanuserip"))?;
+
+        let wlanacip = extract_query_param(&url, "wlanacip")
+            .or_else(|| {
+                econfig
+                    .ticket_url
+                    .as_deref()
+                    .and_then(|t| extract_query_param(t, "wlanacip"))
+            })
+            .ok_or(ProtocolError::MissingPortalParam("wlanacip"))?;
+
+        Ok(PortalParams {
+            portal_url: url,
+            wlanuserip,
+            wlanacip,
+            school_id,
+            school_domain,
+            area,
+            discovered_servers,
+        })
+    }
+
+    /// Execute `init_session -> ticket.cgi -> auth.cgi` across candidate servers with failover.
+    pub async fn login_with_failover(
+        &self,
+        portal: &PortalParams,
+        username: &str,
+        password: &str,
+        candidate_servers: &[String],
+    ) -> Result<ActiveSession, ProtocolError> {
+        if candidate_servers.is_empty() {
+            return Err(ProtocolError::NoAuthServers);
+        }
+
+        let mut last_err = ProtocolError::NoAuthServers;
+
+        for server in candidate_servers {
+            let server_base = if server.starts_with("http://") || server.starts_with("https://") {
+                server.trim_end_matches('/').to_string()
+            } else {
+                format!("http://{}", server.trim_end_matches('/'))
+            };
+
+            match self
+                .login_single_server(&server_base, portal, username, password)
+                .await
+            {
+                Ok(session) => return Ok(session),
+                Err(err) => {
+                    if let ProtocolError::ServerRejected { kind, .. } = &err
+                        && kind.stops_failover()
+                    {
+                        return Err(err);
+                    }
+                    last_err = err;
+                }
+            }
+        }
+
+        Err(last_err)
+    }
+
+    async fn login_single_server(
+        &self,
+        server_base: &str,
+        portal: &PortalParams,
+        username: &str,
+        password: &str,
+    ) -> Result<ActiveSession, ProtocolError> {
+        let ticket_url = format!(
+            "{}/ticket.cgi?wlanuserip={}&wlanacip={}",
+            server_base, portal.wlanuserip, portal.wlanacip
+        );
+        let auth_url = format!("{}/auth.cgi", server_base);
+        let keep_url = format!("{}/keep.cgi", server_base);
+        let term_url = format!("{}/term.cgi", server_base);
+
+        let mut identity = SessionIdentity::random_macos();
+        let (algo_id, cipher) = self
+            .init_session(&ticket_url, &mut identity, portal)
+            .await?;
+
+        let (algo_id, cipher, ticket) = self
+            .get_ticket(
+                &ticket_url,
+                &mut identity,
+                algo_id,
+                cipher,
+                portal,
+            )
+            .await?;
+
+        let local_time = format_local_time();
+        let login_xml = build_login_xml(
+            &identity.user_agent,
+            &identity.client_id,
+            &ticket,
+            &local_time,
+            username,
+            password,
+        );
+        let encrypted = cipher.encrypt(&login_xml);
+        let resp = self
+            .post_with_transient_retry(&auth_url, &encrypted, &identity, &algo_id, portal)
+            .await?;
+
+        if resp.status != 200 {
+            return Err(server_error_from_response(&resp));
+        }
+
+        let plain = cipher.decrypt(&String::from_utf8_lossy(&resp.body))?;
+        let keep_retry_raw = extract_xml_tag(&plain, "keep-retry")?
+            .ok_or_else(|| ProtocolError::InvalidXml("missing <keep-retry>".into()))?;
+        let keep_retry_secs = adjust_keep_retry(
+            keep_retry_raw.trim().parse::<u64>().unwrap_or(60),
+            self.op_timeout_secs,
+        );
+
+        Ok(ActiveSession {
+            server_base: server_base.to_string(),
+            algo_id,
+            cipher,
+            ticket,
+            keep_url,
+            term_url,
+            keep_retry_secs,
+            identity,
+            client_ip: portal.wlanuserip.clone(),
+            ac_ip: portal.wlanacip.clone(),
+            school_id: portal.school_id.clone(),
+            school_domain: portal.school_domain.clone(),
+            area: portal.area.clone(),
+            authed_at: Instant::now(),
+        })
+    }
+
+    async fn init_session(
+        &self,
+        ticket_url: &str,
+        identity: &mut SessionIdentity,
+        portal: &PortalParams,
+    ) -> Result<(String, Cipher), ProtocolError> {
+        let mut non_zsm_streak = 0usize;
+
+        for _ in 0..INIT_SESSION_MAX_ATTEMPTS {
+            // macOS channel (chn = 5) uses an empty POST body for initial ZSM negotiation.
+            let resp = self
+                .post_with_transient_retry(
+                    ticket_url,
+                    "",
+                    identity,
+                    "00000000-0000-0000-0000-000000000000",
+                    portal,
+                )
+                .await?;
+
+            if resp.status != 200 || resp.body.is_empty() {
+                return Err(server_error_from_response(&resp));
+            }
+
+            let looks_like_zsm = resp.body.len() >= 4 && &resp.body[..3] == b"001";
+            if let Ok(algo_id) = extract_algo_id_from_zsm(&resp.body)
+                && let Ok(cipher) = Cipher::from_algo_id(&algo_id)
+            {
+                return Ok((algo_id, cipher));
+            }
+
+            if !looks_like_zsm {
+                non_zsm_streak += 1;
+                if non_zsm_streak >= INIT_SESSION_MAX_NON_ZSM {
+                    return Err(ProtocolError::InvalidZsmResponse);
+                }
+            } else {
+                non_zsm_streak = 0;
+            }
+            *identity = SessionIdentity::random_macos();
+        }
+
+        Err(ProtocolError::InvalidZsmResponse)
+    }
+
+    async fn get_ticket(
+        &self,
+        ticket_url: &str,
+        identity: &mut SessionIdentity,
+        mut algo_id: String,
+        mut cipher: Cipher,
+        portal: &PortalParams,
+    ) -> Result<(String, Cipher, String), ProtocolError> {
+        let mut updates = 0usize;
+
+        for _ in 0..TICKET_ZSM_MAX_ATTEMPTS {
+            let local_time = format_local_time();
+            let xml = build_ticket_xml(
+                &identity.user_agent,
+                &identity.client_id,
+                &local_time,
+                &identity.host_name,
+                &portal.wlanuserip,
+                &identity.mac_addr,
+                &identity.ostag,
+                "",
+            );
+            let encrypted = cipher.encrypt(&xml);
+            let resp = self
+                .post_with_transient_retry(ticket_url, &encrypted, identity, &algo_id, portal)
+                .await?;
+
+            if resp.status != 200 || resp.body.is_empty() {
+                return Err(server_error_from_response(&resp));
+            }
+
+            let is_zsm = resp.body.len() >= 4 && &resp.body[..3] == b"001";
+            if resp.error_code.as_deref() == Some("200") && is_zsm {
+                if let Ok(new_algo_id) = extract_algo_id_from_zsm(&resp.body)
+                    && let Ok(new_cipher) = Cipher::from_algo_id(&new_algo_id)
+                {
+                    updates += 1;
+                    if updates > 2 {
+                        return Err(ProtocolError::TooManyAlgoRotations);
+                    }
+                    algo_id = new_algo_id;
+                    cipher = new_cipher;
+                    continue;
+                }
+
+                *identity = SessionIdentity::random_macos();
+                let (re_algo, re_cipher) = self.init_session(ticket_url, identity, portal).await?;
+                algo_id = re_algo;
+                cipher = re_cipher;
+                continue;
+            }
+
+            let plain = cipher.decrypt(&String::from_utf8_lossy(&resp.body))?;
+            let ticket = extract_xml_tag(&plain, "ticket")?
+                .ok_or_else(|| ProtocolError::InvalidXml("missing <ticket>".into()))?;
+            return Ok((algo_id, cipher, ticket));
+        }
+
+        Err(ProtocolError::TooManyAlgoRotations)
+    }
+
+    pub async fn heartbeat(&self, session: &mut ActiveSession) -> Result<u64, ProtocolError> {
+        let local_time = format_local_time();
+        let xml = build_keep_or_term_xml(
+            &session.identity.user_agent,
+            &session.identity.client_id,
+            &local_time,
+            &session.identity.host_name,
+            &session.client_ip,
+            &session.ticket,
+            &session.identity.mac_addr,
+            &session.identity.ostag,
+        );
+        let encrypted = session.cipher.encrypt(&xml);
+        let portal_view = PortalParams {
+            portal_url: String::new(),
+            wlanuserip: session.client_ip.clone(),
+            wlanacip: session.ac_ip.clone(),
+            school_id: session.school_id.clone(),
+            school_domain: session.school_domain.clone(),
+            area: session.area.clone(),
+            discovered_servers: Vec::new(),
+        };
+
+        let resp = self
+            .post_with_transient_retry(
+                &session.keep_url,
+                &encrypted,
+                &session.identity,
+                &session.algo_id,
+                &portal_view,
+            )
+            .await?;
+
+        if resp.status != 200 || resp.body.is_empty() {
+            return Err(server_error_from_response(&resp));
+        }
+
+        let plain = session.cipher.decrypt(&String::from_utf8_lossy(&resp.body))?;
+        let interval_raw = extract_xml_tag(&plain, "interval")?
+            .ok_or_else(|| ProtocolError::InvalidXml("missing <interval>".into()))?;
+        let interval = adjust_keep_retry(
+            interval_raw.trim().parse::<u64>().unwrap_or(60),
+            self.op_timeout_secs,
+        );
+        session.keep_retry_secs = interval;
+        Ok(interval)
+    }
+
+    pub async fn term(&self, session: &ActiveSession) -> Result<(), ProtocolError> {
+        let state = LogoutState::from_session(session);
+        self.term_from_state(&state).await
+    }
+
+    pub async fn term_from_state(&self, state: &LogoutState) -> Result<(), ProtocolError> {
+        let cipher = Cipher::from_algo_id(&state.algo_id)?;
+        let local_time = format_local_time();
+        let xml = build_keep_or_term_xml(
+            &state.identity.user_agent,
+            &state.identity.client_id,
+            &local_time,
+            &state.identity.host_name,
+            &state.client_ip,
+            &state.ticket,
+            &state.identity.mac_addr,
+            &state.identity.ostag,
+        );
+        let encrypted = cipher.encrypt(&xml);
+        let headers = build_post_headers(
+            &encrypted,
+            &state.identity,
+            &state.algo_id,
+            &state.school_id,
+            &state.school_domain,
+            &state.area,
+        );
+
+        let result = self
+            .http
+            .post(&state.term_url)
+            .headers(headers)
+            .body(encrypted)
+            .send()
+            .await;
+
+        match result {
+            Ok(resp) if matches!(resp.status().as_u16(), 200 | 204 | 302) => Ok(()),
+            // Some BRAS gateways immediately close the connection after receiving term.cgi.
+            Err(err) if err.is_request() && !err.is_connect() && !err.is_timeout() => Ok(()),
+            Ok(resp) => Err(ProtocolError::UnexpectedStatus(resp.status().as_u16())),
+            Err(err) => Err(ProtocolError::Http(err.to_string())),
+        }
+    }
+
+    pub async fn recover_previous_logout(&self, state_path: &Path) -> bool {
+        let Ok(Some(state)) = LogoutState::load(state_path) else {
+            return false;
+        };
+        let ok = self.term_from_state(&state).await.is_ok();
+        LogoutState::clear(state_path);
+        ok
+    }
+
+    async fn post_with_transient_retry(
+        &self,
+        url: &str,
+        body: &str,
+        identity: &SessionIdentity,
+        algo_id: &str,
+        portal: &PortalParams,
+    ) -> Result<RawResponse, ProtocolError> {
+        let mut resp = self.post_once(url, body, identity, algo_id, portal).await?;
+        if matches!(resp.status, 502..=504) && resp.error_code.is_none() {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            resp = self.post_once(url, body, identity, algo_id, portal).await?;
+        }
+        Ok(resp)
+    }
+
+    async fn post_once(
+        &self,
+        url: &str,
+        body: &str,
+        identity: &SessionIdentity,
+        algo_id: &str,
+        portal: &PortalParams,
+    ) -> Result<RawResponse, ProtocolError> {
+        let headers = build_post_headers(
+            body,
+            identity,
+            algo_id,
+            &portal.school_id,
+            &portal.school_domain,
+            &portal.area,
+        );
+        let resp = self
+            .http
+            .post(url)
+            .headers(headers)
+            .body(body.to_string())
+            .send()
+            .await
+            .map_err(|e| ProtocolError::Http(e.to_string()))?;
+
+        let status = resp.status().as_u16();
+        let error_code = resp
+            .headers()
+            .get("error-code")
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let sub_error = resp
+            .headers()
+            .get("sub-error")
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let bytes = resp
+            .bytes()
+            .await
+            .map_err(|e| ProtocolError::Http(e.to_string()))?
+            .to_vec();
+
+        Ok(RawResponse {
+            status,
+            error_code,
+            sub_error,
+            body: bytes,
+        })
+    }
+}
+
+struct RawResponse {
+    status: u16,
+    error_code: Option<String>,
+    sub_error: Option<String>,
+    body: Vec<u8>,
+}
+
+fn server_error_from_response(resp: &RawResponse) -> ProtocolError {
+    if resp.error_code.is_some() || resp.sub_error.is_some() {
+        let (kind, msg) = lookup_error_code(resp.error_code.as_deref(), resp.sub_error.as_deref());
+        ProtocolError::ServerRejected {
+            kind,
+            error_code: resp.error_code.clone(),
+            sub_error: resp.sub_error.clone(),
+            message: msg.unwrap_or("服务端拒绝认证").to_string(),
+        }
+    } else {
+        ProtocolError::UnexpectedStatus(resp.status)
+    }
+}
+
+fn build_post_headers(
+    body: &str,
+    identity: &SessionIdentity,
+    algo_id: &str,
+    school_id: &str,
+    school_domain: &str,
+    area: &str,
+) -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    let checksum = cdc_checksum(body);
+    if let Ok(v) = HeaderValue::from_str(&checksum) {
+        headers.insert("CDC-Checksum", v);
+    }
+    headers.insert(
+        CONTENT_TYPE,
+        HeaderValue::from_static("application/x-www-form-urlencoded"),
+    );
+    if let Ok(v) = HeaderValue::from_str(&identity.user_agent) {
+        headers.insert(USER_AGENT, v);
+    }
+    headers.insert(
+        ACCEPT,
+        HeaderValue::from_static(
+            "text/html,text/xml,application/xhtml+xml,application/x-javascript,*/*",
+        ),
+    );
+    if let Ok(v) = HeaderValue::from_str(&identity.client_id) {
+        headers.insert("Client-ID", v);
+    }
+    if let Ok(v) = HeaderValue::from_str(algo_id) {
+        headers.insert("Algo-ID", v);
+    }
+    if let Ok(v) = HeaderValue::from_str(school_id) {
+        headers.insert("CDC-SchoolId", v);
+    }
+    if let Ok(v) = HeaderValue::from_str(school_domain) {
+        headers.insert("CDC-Domain", v);
+    }
+    if let Ok(v) = HeaderValue::from_str(area) {
+        headers.insert("CDC-Area", v);
+    }
+    headers
+}
+
+fn capture_school_headers(
+    headers: &HeaderMap,
+    school_id: &mut String,
+    school_domain: &mut String,
+    area: &mut String,
+) {
+    for (name, value) in headers {
+        let Ok(val) = value.to_str() else {
+            continue;
+        };
+        let norm: String = name
+            .as_str()
+            .chars()
+            .filter(|c| !c.is_ascii_whitespace())
+            .map(|c| c.to_ascii_lowercase())
+            .collect();
+        let trimmed = val.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        match norm.as_str() {
+            "schoolid" if school_id.is_empty() => *school_id = trimmed.to_string(),
+            "domain" if school_domain.is_empty() => *school_domain = trimmed.to_string(),
+            "area" if area.is_empty() => *area = trimmed.to_string(),
+            _ => {}
+        }
+    }
+}
+
+fn resolve_url(base: &str, reference: &str) -> Result<String, ProtocolError> {
+    let base_url = Url::parse(base).map_err(|e| ProtocolError::Http(e.to_string()))?;
+    base_url
+        .join(reference)
+        .map(|u| u.to_string())
+        .map_err(|e| ProtocolError::Http(e.to_string()))
+}
+
+fn extract_query_param(raw_url: &str, key: &str) -> Option<String> {
+    let parsed = Url::parse(raw_url).ok()?;
+    parsed
+        .query_pairs()
+        .find(|(k, _)| k == key)
+        .map(|(_, v)| v.into_owned())
+        .filter(|v| !v.is_empty())
+}
+
+fn adjust_keep_retry(raw_secs: u64, op_timeout_secs: u64) -> u64 {
+    let margin = op_timeout_secs.saturating_mul(5);
+    if raw_secs < margin {
+        raw_secs
+    } else {
+        raw_secs - margin
+    }
+}
+
+/// Format current Unix time (UTC+8 China Standard Time) as `YYYY-MM-DD HH:MM:SS`.
+pub fn format_local_time() -> String {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+        + 8 * 3600;
+    let days = secs.div_euclid(86_400);
+    let tod = secs.rem_euclid(86_400);
+    let hour = tod / 3600;
+    let min = (tod % 3600) / 60;
+    let sec = tod % 60;
+
+    // Howard Hinnant's civil-from-days algorithm
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if m <= 2 { y + 1 } else { y };
+
+    format!("{year:04}-{m:02}-{d:02} {hour:02}:{min:02}:{sec:02}")
+}
+
+#[allow(dead_code)]
+fn _keep_enum_reachable(kind: AuthErrorKind) -> bool {
+    kind.stops_failover()
+}
