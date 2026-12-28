@@ -1,5 +1,3 @@
-//! Windows platform integration: `MachineGuid` and `HKCU\...\Run` registry autostart.
-
 use std::path::{Path, PathBuf};
 
 use windows_registry::{CURRENT_USER, Key, LOCAL_MACHINE};
@@ -14,7 +12,6 @@ const HRESULT_FILE_NOT_FOUND: u32 = 0x8007_0002;
 
 pub const AUTOSTART_LABEL: &str = "注册表 Run";
 
-/// Read `MachineGuid` directly from the 64-bit registry view (no subprocesses).
 pub fn read_hardware_uuid() -> Result<String, PlatformError> {
     let key = LOCAL_MACHINE
         .options()

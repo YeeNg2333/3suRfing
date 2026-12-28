@@ -229,7 +229,6 @@ mod tests {
         let loaded = AppConfig::load(&path).expect("reload config");
         assert_eq!(loaded, cfg);
 
-        // Save a second time over the existing file (verifies overwrite-on-rename).
         cfg.auth_mode = "teacher".to_string();
         cfg.save(&path).expect("overwrite config");
         let reloaded = AppConfig::load(&path).expect("reload overwritten config");

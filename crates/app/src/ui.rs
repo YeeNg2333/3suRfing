@@ -113,7 +113,6 @@ impl AppState {
                     }
                 }
 
-                // Drain tray icon click events (left-click restores window on Windows).
                 while let Ok(ev) = TrayIconEvent::receiver().try_recv() {
                     if cfg!(target_os = "windows")
                         && matches!(

@@ -59,7 +59,7 @@ fn build_tray_icon() -> Option<(tray_icon::TrayIcon, String, String)> {
 struct TrayHolder(#[allow(dead_code)] Option<tray_icon::TrayIcon>);
 impl gpui::Global for TrayHolder {}
 
-struct AppStateHolder(#[allow(dead_code)] Entity<AppState>);
+struct AppStateHolder(Entity<AppState>);
 impl gpui::Global for AppStateHolder {}
 
 fn main() {
@@ -86,9 +86,10 @@ fn main() {
 
         let backend_for_state = Arc::clone(&backend);
         let app_state = cx.new(|cx| AppState::new(backend_for_state, ui_rx, show_id, quit_id, cx));
-        cx.set_global(AppStateHolder(app_state.clone()));
+        cx.set_global(AppStateHolder(app_state));
 
-        ui::open_or_focus_main_window(&app_state, cx);
+        let state = cx.global::<AppStateHolder>().0.clone();
+        ui::open_or_focus_main_window(&state, cx);
     });
 }
 
