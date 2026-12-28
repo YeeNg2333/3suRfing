@@ -182,6 +182,7 @@ dependencies = [
  "dirs",
  "gpui",
  "gpui_platform",
+ "image",
  "ocr",
  "rand 0.8.8",
  "reqwest",
@@ -191,6 +192,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tray-icon",
+ "windows-registry",
 ]
 
 [[package]]

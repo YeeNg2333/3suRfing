@@ -1,16 +1,34 @@
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+
 mod backend;
 mod platform;
 mod ui;
 
 use std::sync::Arc;
 
-use gpui::{App, Bounds, WindowBounds, WindowOptions, prelude::*, px, size};
+use gpui::{App, Entity, QuitMode, prelude::*};
 use gpui_platform::application;
 use tray_icon::menu::{Menu, MenuItem};
 use tray_icon::{Icon, TrayIconBuilder};
 
 use backend::BackendHandle;
-use ui::MainView;
+use ui::AppState;
+
+const TRAY_ICON_BYTES: &[u8] = include_bytes!("../../../assets/yish.ico");
+const TRAY_ICON_SIZE: u32 = 32;
+
+pub(crate) fn decode_tray_icon_rgba() -> Result<(Vec<u8>, u32, u32), String> {
+    let img = image::load_from_memory_with_format(TRAY_ICON_BYTES, image::ImageFormat::Ico)
+        .map_err(|e| format!("failed to decode tray icon ICO: {e}"))?;
+    let resized = img
+        .resize_exact(
+            TRAY_ICON_SIZE,
+            TRAY_ICON_SIZE,
+            image::imageops::FilterType::Lanczos3,
+        )
+        .to_rgba8();
+    Ok((resized.into_raw(), TRAY_ICON_SIZE, TRAY_ICON_SIZE))
+}
 
 fn build_tray_icon() -> Option<(tray_icon::TrayIcon, String, String)> {
     let menu = Menu::new();
@@ -21,18 +39,28 @@ fn build_tray_icon() -> Option<(tray_icon::TrayIcon, String, String)> {
     menu.append(&show_item).ok()?;
     menu.append(&quit_item).ok()?;
 
-    let icon = Icon::from_rgba(vec![200u8; 16 * 16 * 4], 16, 16).ok()?;
-    let tray = TrayIconBuilder::new()
+    let (rgba, w, h) = decode_tray_icon_rgba().ok()?;
+    #[cfg(target_os = "macos")]
+    let icon = Icon::from_rgba_with_scale(rgba, w, h, 2.0).ok()?;
+    #[cfg(not(target_os = "macos"))]
+    let icon = Icon::from_rgba(rgba, w, h).ok()?;
+
+    let builder = TrayIconBuilder::new()
         .with_tooltip("3suRfing")
         .with_icon(icon)
-        .with_menu(Box::new(menu))
-        .build()
-        .ok()?;
+        .with_menu(Box::new(menu));
+    #[cfg(target_os = "windows")]
+    let builder = builder.with_menu_on_left_click(false);
+
+    let tray = builder.build().ok()?;
     Some((tray, show_id, quit_id))
 }
 
 struct TrayHolder(#[allow(dead_code)] Option<tray_icon::TrayIcon>);
 impl gpui::Global for TrayHolder {}
+
+struct AppStateHolder(#[allow(dead_code)] Entity<AppState>);
+impl gpui::Global for AppStateHolder {}
 
 fn main() {
     let (backend, ui_rx) = BackendHandle::spawn();
@@ -40,6 +68,8 @@ fn main() {
     let backend_for_quit = Arc::clone(&backend);
 
     application().run(move |cx: &mut App| {
+        cx.set_quit_mode(QuitMode::Explicit);
+
         let (tray_guard, show_id, quit_id) = match build_tray_icon() {
             Some((tray, s, q)) => (Some(tray), s, q),
             None => (None, String::new(), String::new()),
@@ -54,16 +84,22 @@ fn main() {
         })
         .detach();
 
-        let bounds = Bounds::centered(None, size(px(520.0), px(640.0)), cx);
-        let backend_for_view = Arc::clone(&backend);
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                ..Default::default()
-            },
-            move |_, cx| cx.new(|cx| MainView::new(backend_for_view, ui_rx, show_id, quit_id, cx)),
-        )
-        .detach_and_log_err(cx);
-        cx.activate(true);
+        let backend_for_state = Arc::clone(&backend);
+        let app_state = cx.new(|cx| AppState::new(backend_for_state, ui_rx, show_id, quit_id, cx));
+        cx.set_global(AppStateHolder(app_state.clone()));
+
+        ui::open_or_focus_main_window(&app_state, cx);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tray_icon_decodes_to_32x32_rgba() {
+        let (rgba, w, h) = decode_tray_icon_rgba().expect("decode yish.ico");
+        assert_eq!((w, h), (32, 32));
+        assert_eq!(rgba.len(), 32 * 32 * 4);
+    }
 }
