@@ -3,3 +3,4 @@
 pub mod cipher;
 pub mod protocol;
 pub mod teacher;
+pub mod watchdog;
