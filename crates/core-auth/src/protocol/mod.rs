@@ -201,6 +201,110 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn detect_portal_preserves_params_from_intermediate_hop_case_insensitively() {
+        let base_holder = Arc::new(tokio::sync::OnceCell::<String>::new());
+        let bh = Arc::clone(&base_holder);
+        let base = spawn_mock(move |_m, path, _b| {
+            let bh = Arc::clone(&bh);
+            async move {
+                let b = bh.get().unwrap();
+                if path == "/probe" {
+                    (
+                        "302 Found".into(),
+                        vec![(
+                            "Location".into(),
+                            format!("{b}/hop?wlanUserIp=10.2.3.4&wlanAcIp=10.8.7.6"),
+                        )],
+                        Vec::new(),
+                    )
+                } else if path.starts_with("/hop") {
+                    (
+                        "302 Found".into(),
+                        vec![("Location".into(), format!("{b}/final"))],
+                        Vec::new(),
+                    )
+                } else if path == "/final" {
+                    ("200 OK".into(), vec![], b"<html></html>".to_vec())
+                } else {
+                    ("404 Not Found".into(), vec![], Vec::new())
+                }
+            }
+        })
+        .await;
+        base_holder.set(base.clone()).unwrap();
+
+        let client = StudentClient::new(Duration::from_secs(2), Duration::from_secs(2)).unwrap();
+        let probe = format!("{base}/probe");
+        let portal = client.detect_portal(&[&probe]).await.unwrap();
+        assert_eq!(portal.wlanuserip, "10.2.3.4");
+        assert_eq!(portal.wlanacip, "10.8.7.6");
+    }
+
+    #[tokio::test]
+    async fn detect_portal_with_trace_records_hops_and_handles_direct_econfig() {
+        let base_holder = Arc::new(tokio::sync::OnceCell::<String>::new());
+        let bh = Arc::clone(&base_holder);
+        let base = spawn_mock(move |_m, path, _b| {
+            let bh = Arc::clone(&bh);
+            async move {
+                let b = bh.get().unwrap();
+                if path == "/probe" {
+                    (
+                        "302 Found".into(),
+                        vec![("Location".into(), format!("{b}/bounce"))],
+                        Vec::new(),
+                    )
+                } else if path == "/bounce" {
+                    let html = format!(
+                        "<html><head><meta http-equiv=\"refresh\" content=\"0;url={b}/portal?wlanuserip=10.1.2.3&wlanacip=10.9.8.7\"></head></html>"
+                    );
+                    ("200 OK".into(), vec![], html.into_bytes())
+                } else if path.starts_with("/portal") {
+                    ("200 OK".into(), vec![], b"<html>ok</html>".to_vec())
+                } else if path == "/direct" {
+                    let html = "<!--//config.campus.js.chinatelecom.com\n<ticket-url><![CDATA[http://14.146.227.141:7001/ticket.cgi?wlanuserip=10.3.3.3&wlanacip=10.4.4.4]]></ticket-url>\n//config.campus.js.chinatelecom.com-->";
+                    ("200 OK".into(), vec![], html.as_bytes().to_vec())
+                } else {
+                    ("404 Not Found".into(), vec![], Vec::new())
+                }
+            }
+        })
+        .await;
+        base_holder.set(base.clone()).unwrap();
+
+        let client = StudentClient::new(Duration::from_secs(2), Duration::from_secs(2)).unwrap();
+        let probe = format!("{base}/probe");
+        let mut traces = Vec::new();
+        let portal = client
+            .detect_portal_with_trace(&[&probe], |line| traces.push(line))
+            .await
+            .unwrap();
+        assert_eq!(portal.wlanuserip, "10.1.2.3");
+        assert_eq!(portal.wlanacip, "10.9.8.7");
+        assert!(traces.iter().any(|l| l.contains("命中 HTTP 重定向")));
+        assert!(traces.iter().any(|l| l.contains("HTML/JS 重定向")));
+        assert!(traces.iter().any(|l| l.contains("解析汇总")));
+
+        let direct = format!("{base}/direct");
+        let mut direct_traces = Vec::new();
+        let direct_portal = client
+            .detect_portal_with_trace(&[&direct], |line| direct_traces.push(line))
+            .await
+            .unwrap();
+        assert_eq!(direct_portal.wlanuserip, "10.3.3.3");
+        assert_eq!(direct_portal.wlanacip, "10.4.4.4");
+        assert_eq!(
+            direct_portal.discovered_servers,
+            vec!["14.146.227.141:7001"]
+        );
+        assert!(
+            direct_traces
+                .iter()
+                .any(|l| l.contains("直接包含 EConfig 配置块"))
+        );
+    }
+
+    #[tokio::test]
     async fn failover_and_algo_rotation_full_lifecycle() {
         const ALGO1: &str = "634D7C6F-581F-47CC-959C-D9265EDAB9B4";
         const ALGO2: &str = "E366503B-B6E5-40A5-BCE1-39001D18D90E";

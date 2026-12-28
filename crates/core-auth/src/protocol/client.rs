@@ -193,13 +193,27 @@ impl StudentClient {
 
     /// Detect the captive portal URL, extract `wlanuserip`/`wlanacip`, school headers, and EConfig nodes.
     pub async fn detect_portal(&self, probe_urls: &[&str]) -> Result<PortalParams, ProtocolError> {
+        self.detect_portal_with_trace(probe_urls, |_| {}).await
+    }
+
+    /// Detect the captive portal while emitting hop-by-hop diagnostic lines to `trace`.
+    pub async fn detect_portal_with_trace<F>(
+        &self,
+        probe_urls: &[&str],
+        mut trace: F,
+    ) -> Result<PortalParams, ProtocolError>
+    where
+        F: FnMut(String),
+    {
         let identity = SessionIdentity::random_macos();
         let mut current_url: Option<String> = None;
+        let mut direct_econfig_body: Option<(String, String)> = None;
         let mut school_id = String::new();
         let mut school_domain = String::new();
         let mut area = String::new();
 
         for &probe in probe_urls {
+            trace(format!("[探测] 请求探测地址: {probe}"));
             let resp = match self
                 .http
                 .get(probe)
@@ -213,7 +227,10 @@ impl StudentClient {
                 .await
             {
                 Ok(r) => r,
-                Err(_) => continue,
+                Err(e) => {
+                    trace(format!("[探测] 请求失败 ({probe}): {e}"));
+                    continue;
+                }
             };
 
             capture_school_headers(
@@ -223,79 +240,154 @@ impl StudentClient {
                 &mut area,
             );
             let status = resp.status().as_u16();
+            let loc_opt = resp
+                .headers()
+                .get(LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string);
+            trace(format!(
+                "[探测] 响应 {probe} -> HTTP {status}, location={loc_opt:?}, school_id={school_id:?}, domain={school_domain:?}, area={area:?}"
+            ));
+
             if matches!(status, 301 | 302 | 303 | 307 | 308) {
-                if let Some(loc) = resp.headers().get(LOCATION).and_then(|v| v.to_str().ok())
+                if let Some(loc) = loc_opt.as_deref()
                     && let Ok(resolved) = resolve_url(probe, loc)
                 {
+                    trace(format!("[探测] 命中 HTTP 重定向 -> {resolved}"));
                     current_url = Some(resolved);
                     break;
                 }
             } else if status == 200
                 && let Ok(body) = resp.text().await
-                && let Some(next_ref) = extract_html_redirect(&body)
-                && let Ok(resolved) = resolve_url(probe, &next_ref)
             {
-                current_url = Some(resolved);
-                break;
+                if let Some(next_ref) = extract_html_redirect(&body)
+                    && let Ok(resolved) = resolve_url(probe, &next_ref)
+                {
+                    trace(format!(
+                        "[探测] 命中 HTML/JS 重定向 -> {resolved} (raw={next_ref})"
+                    ));
+                    current_url = Some(resolved);
+                    break;
+                } else if body.contains("config.campus.js.chinatelecom.com") {
+                    trace(format!(
+                        "[探测] 探测响应直接包含 EConfig 配置块 ({} bytes)",
+                        body.len()
+                    ));
+                    direct_econfig_body = Some((probe.to_string(), body));
+                    break;
+                } else {
+                    trace(format!(
+                        "[探测] HTTP 200 未识别到重定向 ({} bytes), 片段: {}",
+                        body.len(),
+                        summarize_body(&body, 400)
+                    ));
+                }
+            } else if status == 204 {
+                trace("[探测] 非重定向状态码 HTTP 204（当前网络可能已在线，无强制门户）".into());
+            } else {
+                trace(format!("[探测] 非重定向状态码 HTTP {status}"));
             }
         }
 
-        let mut url = current_url.ok_or(ProtocolError::PortalNotFound)?;
-        let mut last_body = String::new();
+        let (url, last_body, mut wlanuserip, mut wlanacip) = if let Some((probe_url, body)) =
+            direct_econfig_body
+        {
+            let uip = extract_query_param(&probe_url, "wlanuserip");
+            let aip = extract_query_param(&probe_url, "wlanacip");
+            (probe_url, body, uip, aip)
+        } else {
+            let mut url = current_url.ok_or(ProtocolError::PortalNotFound)?;
+            let mut last_body = String::new();
+            let mut wlanuserip = extract_query_param(&url, "wlanuserip");
+            let mut wlanacip = extract_query_param(&url, "wlanacip");
 
-        for _ in 0..MAX_REDIRECT_HOPS {
-            let resp = self
-                .http
-                .get(&url)
-                .header(USER_AGENT, &identity.user_agent)
-                .header(
-                    ACCEPT,
-                    "text/html,text/xml,application/xhtml+xml,application/x-javascript,*/*",
-                )
-                .header("Client-ID", &identity.client_id)
-                .send()
-                .await
-                .map_err(|e| ProtocolError::Http(e.to_string()))?;
+            for hop in 1..=MAX_REDIRECT_HOPS {
+                trace(format!("[探测] 第 {hop} 跳请求: {url}"));
+                let resp = self
+                    .http
+                    .get(&url)
+                    .header(USER_AGENT, &identity.user_agent)
+                    .header(
+                        ACCEPT,
+                        "text/html,text/xml,application/xhtml+xml,application/x-javascript,*/*",
+                    )
+                    .header("Client-ID", &identity.client_id)
+                    .send()
+                    .await
+                    .map_err(|e| {
+                        trace(format!("[探测] 第 {hop} 跳请求失败 ({url}): {e}"));
+                        ProtocolError::Http(e.to_string())
+                    })?;
 
-            capture_school_headers(
-                resp.headers(),
-                &mut school_id,
-                &mut school_domain,
-                &mut area,
-            );
-            let status = resp.status().as_u16();
-            if matches!(status, 301 | 302 | 303 | 307 | 308) {
-                let loc = resp
+                capture_school_headers(
+                    resp.headers(),
+                    &mut school_id,
+                    &mut school_domain,
+                    &mut area,
+                );
+                let status = resp.status().as_u16();
+                let loc_opt = resp
                     .headers()
                     .get(LOCATION)
                     .and_then(|v| v.to_str().ok())
-                    .ok_or(ProtocolError::PortalNotFound)?;
-                let next = resolve_url(&url, loc)?;
-                if next == url {
-                    return Err(ProtocolError::PortalNotFound);
-                }
-                url = next;
-                continue;
-            }
+                    .map(str::to_string);
+                trace(format!(
+                    "[探测] 第 {hop} 跳响应 -> HTTP {status}, location={loc_opt:?}, school_id={school_id:?}, domain={school_domain:?}, area={area:?}"
+                ));
 
-            if status == 200 {
-                let body = resp
-                    .text()
-                    .await
-                    .map_err(|e| ProtocolError::Http(e.to_string()))?;
-                if let Some(next_ref) = extract_html_redirect(&body)
-                    && let Ok(next) = resolve_url(&url, &next_ref)
-                    && next != url
-                {
+                if matches!(status, 301 | 302 | 303 | 307 | 308) {
+                    let loc = loc_opt.ok_or(ProtocolError::PortalNotFound)?;
+                    let next = resolve_url(&url, &loc)?;
+                    if wlanuserip.is_none() {
+                        wlanuserip = extract_query_param(&next, "wlanuserip");
+                    }
+                    if wlanacip.is_none() {
+                        wlanacip = extract_query_param(&next, "wlanacip");
+                    }
+                    trace(format!("[探测] 第 {hop} 跳 HTTP 重定向 -> {next}"));
+                    if next == url {
+                        return Err(ProtocolError::PortalNotFound);
+                    }
                     url = next;
                     continue;
                 }
-                last_body = body;
-                break;
+
+                if status == 200 {
+                    let body = resp
+                        .text()
+                        .await
+                        .map_err(|e| ProtocolError::Http(e.to_string()))?;
+                    if let Some(next_ref) = extract_html_redirect(&body)
+                        && let Ok(next) = resolve_url(&url, &next_ref)
+                        && next != url
+                    {
+                        if wlanuserip.is_none() {
+                            wlanuserip = extract_query_param(&next, "wlanuserip");
+                        }
+                        if wlanacip.is_none() {
+                            wlanacip = extract_query_param(&next, "wlanacip");
+                        }
+                        trace(format!(
+                            "[探测] 第 {hop} 跳 HTML/JS 重定向 -> {next} (raw={next_ref})"
+                        ));
+                        url = next;
+                        continue;
+                    }
+                    trace(format!(
+                        "[探测] 第 {hop} 跳到达终点页面 ({} bytes), 片段: {}",
+                        body.len(),
+                        summarize_body(&body, 500)
+                    ));
+                    last_body = body;
+                    break;
+                }
+
+                trace(format!("[探测] 第 {hop} 跳异常状态码 HTTP {status}"));
+                return Err(ProtocolError::UnexpectedStatus(status));
             }
 
-            return Err(ProtocolError::UnexpectedStatus(status));
-        }
+            (url, last_body, wlanuserip, wlanacip)
+        };
 
         let econfig = extract_portal_econfig(&last_body);
         let mut discovered_servers = econfig.cluster_servers;
@@ -306,23 +398,33 @@ impl StudentClient {
             discovered_servers.push(norm);
         }
 
-        let wlanuserip = extract_query_param(&url, "wlanuserip")
+        let wlanuserip_opt = wlanuserip
+            .take()
+            .or_else(|| extract_query_param(&url, "wlanuserip"))
             .or_else(|| {
                 econfig
                     .ticket_url
                     .as_deref()
                     .and_then(|t| extract_query_param(t, "wlanuserip"))
-            })
-            .ok_or(ProtocolError::MissingPortalParam("wlanuserip"))?;
+            });
 
-        let wlanacip = extract_query_param(&url, "wlanacip")
+        let wlanacip_opt = wlanacip
+            .take()
+            .or_else(|| extract_query_param(&url, "wlanacip"))
             .or_else(|| {
                 econfig
                     .ticket_url
                     .as_deref()
                     .and_then(|t| extract_query_param(t, "wlanacip"))
-            })
-            .ok_or(ProtocolError::MissingPortalParam("wlanacip"))?;
+            });
+
+        trace(format!(
+            "[探测] 解析汇总: final_url={url}, userip={wlanuserip_opt:?}, acip={wlanacip_opt:?}, ticket_url={:?}, auth_url={:?}, servers={discovered_servers:?}",
+            econfig.ticket_url, econfig.auth_url
+        ));
+
+        let wlanuserip = wlanuserip_opt.ok_or(ProtocolError::MissingPortalParam("wlanuserip"))?;
+        let wlanacip = wlanacip_opt.ok_or(ProtocolError::MissingPortalParam("wlanacip"))?;
 
         Ok(PortalParams {
             portal_url: url,
@@ -824,11 +926,46 @@ fn resolve_url(base: &str, reference: &str) -> Result<String, ProtocolError> {
         .map_err(|e| ProtocolError::Http(e.to_string()))
 }
 
+fn summarize_body(body: &str, max_chars: usize) -> String {
+    let mut out = String::new();
+    let mut prev_space = false;
+    let mut count = 0usize;
+    let mut truncated = false;
+
+    for ch in body.chars() {
+        let mapped = match ch {
+            '\r' | '\n' | '\t' => ' ',
+            other => other,
+        };
+        if mapped.is_whitespace() {
+            if prev_space || out.is_empty() {
+                continue;
+            }
+            prev_space = true;
+        } else {
+            prev_space = false;
+        }
+        if count >= max_chars {
+            truncated = true;
+            break;
+        }
+        out.push(mapped);
+        count += 1;
+    }
+
+    let trimmed = out.trim_end();
+    if truncated {
+        format!("{trimmed}...")
+    } else {
+        trimmed.to_string()
+    }
+}
+
 fn extract_query_param(raw_url: &str, key: &str) -> Option<String> {
     let parsed = Url::parse(raw_url).ok()?;
     parsed
         .query_pairs()
-        .find(|(k, _)| k == key)
+        .find(|(k, _)| k.eq_ignore_ascii_case(key))
         .map(|(_, v)| v.into_owned())
         .filter(|v| !v.is_empty())
 }

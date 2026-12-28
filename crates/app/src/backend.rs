@@ -142,13 +142,18 @@ impl SharedState {
                     }
                 } else {
                     Self::log(ui_tx, "正在探测校园网认证门户...");
-                    self.student
-                        .detect_portal(&DEFAULT_PROBE_URLS)
+                    let detected = self
+                        .student
+                        .detect_portal_with_trace(&DEFAULT_PROBE_URLS, |msg| {
+                            Self::log(ui_tx, msg);
+                        })
                         .await
                         .map_err(|e| LoginFailure {
                             kind: core_auth::protocol::AuthErrorKind::Transient,
                             message: e.to_string(),
-                        })?
+                        })?;
+                    let _ = ui_tx.send(UiUpdate::PortalDetected(detected.clone()));
+                    detected
                 };
                 if !req.wlanuserip.is_empty() {
                     portal.wlanuserip = req.wlanuserip.clone();
@@ -211,7 +216,13 @@ impl SharedState {
                     });
                 }
 
-                Self::log(ui_tx, "教师端获取验证码中...");
+                Self::log(
+                    ui_tx,
+                    format!(
+                        "教师端获取验证码中 (portal={}, acip={}, userip={})...",
+                        req.esurfing_url, req.wlanacip, req.wlanuserip
+                    ),
+                );
                 let img = self
                     .teacher
                     .fetch_captcha(&req.esurfing_url, &req.wlanacip, &req.wlanuserip)
@@ -451,9 +462,14 @@ async fn backend_loop(
                     }
                     AppCommand::DetectPortal => {
                         SharedState::log(&ui_tx, "正在探测校园网门户参数...");
+                        let ui_tx_trace = ui_tx.clone();
                         let res = {
                             let s = shared.lock().await;
-                            s.student.detect_portal(&DEFAULT_PROBE_URLS).await
+                            s.student
+                                .detect_portal_with_trace(&DEFAULT_PROBE_URLS, move |msg| {
+                                    SharedState::log(&ui_tx_trace, msg);
+                                })
+                                .await
                         };
                         match res {
                             Ok(portal) => {
