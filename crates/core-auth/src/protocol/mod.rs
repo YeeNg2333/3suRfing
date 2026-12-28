@@ -560,6 +560,56 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn detect_portal_keeps_first_param_redirect_as_portal_url() {
+        let base_holder = Arc::new(tokio::sync::OnceCell::<String>::new());
+        let bh = Arc::clone(&base_holder);
+        let base = spawn_mock(move |_m, path, _b| {
+            let bh = Arc::clone(&bh);
+            async move {
+                let b = bh.get().unwrap();
+                if path == "/probe" {
+                    (
+                        "302 Found".into(),
+                        vec![(
+                            "Location".into(),
+                            format!("{b}/portal?wlanacip=10.0.0.1&wlanuserip=10.0.0.2"),
+                        )],
+                        Vec::new(),
+                    )
+                } else if path.starts_with("/portal") {
+                    (
+                        "302 Found".into(),
+                        vec![(
+                            "Location".into(),
+                            format!(
+                                "{b}/index.cgi?wlanacip=10.0.0.1&wlanuserip=10.0.0.2&portal_node=http://portal.example:10002"
+                            ),
+                        )],
+                        Vec::new(),
+                    )
+                } else if path.starts_with("/index.cgi") {
+                    let html = "<!--//config.campus.js.chinatelecom.com\n<ticket-url><![CDATA[http://14.146.227.141:7001/ticket.cgi?wlanacip=10.0.0.1&wlanuserip=10.0.0.2]]></ticket-url>\n<auth-url><![CDATA[http://14.146.227.141:7001/auth.cgi]]></auth-url>\n//config.campus.js.chinatelecom.com-->";
+                    ("200 OK".into(), vec![], html.as_bytes().to_vec())
+                } else {
+                    ("404 Not Found".into(), vec![], Vec::new())
+                }
+            }
+        })
+        .await;
+        base_holder.set(base.clone()).unwrap();
+
+        let client = StudentClient::new(Duration::from_secs(2), Duration::from_secs(2)).unwrap();
+        let probe = format!("{base}/probe");
+        let portal = client.detect_portal(&[&probe]).await.unwrap();
+        assert_eq!(
+            portal.portal_url,
+            format!("{base}/portal?wlanacip=10.0.0.1&wlanuserip=10.0.0.2"),
+            "portal_url must stay the first redirect target carrying wlanuserip/wlanacip"
+        );
+        assert_eq!(portal.discovered_servers, vec!["14.146.227.141:7001"]);
+    }
+
+    #[tokio::test]
     async fn probe_request_uses_title_case_headers() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();

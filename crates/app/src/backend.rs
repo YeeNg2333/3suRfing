@@ -578,8 +578,8 @@ async fn backend_loop(
                                 SharedState::log(
                                     &ui_tx,
                                     format!(
-                                        "探测成功：userip={} acip={}",
-                                        portal.wlanuserip, portal.wlanacip
+                                        "探测成功：userip={} acip={} portal_url={}",
+                                        portal.wlanuserip, portal.wlanacip, portal.portal_url
                                     ),
                                 );
                                 let _ = ui_tx.send(UiUpdate::PortalDetected(portal));

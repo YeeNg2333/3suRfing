@@ -395,7 +395,9 @@ impl StudentClient {
                     if wlanacip.is_none() {
                         wlanacip = extract_query_param(&resolved, "wlanacip");
                     }
-                    portal_url_candidate = Some(resolved.clone());
+                    if portal_url_candidate.is_none() && url_carries_portal_params(&resolved) {
+                        portal_url_candidate = Some(resolved.clone());
+                    }
                     trace(format!("[探测] 命中 HTTP 重定向 -> {resolved}"));
                     current_url = Some(resolved);
                 }
@@ -422,7 +424,9 @@ impl StudentClient {
                     if wlanacip.is_none() {
                         wlanacip = extract_query_param(&resolved, "wlanacip");
                     }
-                    portal_url_candidate = Some(resolved.clone());
+                    if portal_url_candidate.is_none() && url_carries_portal_params(&resolved) {
+                        portal_url_candidate = Some(resolved.clone());
+                    }
                     trace(format!(
                         "[探测] 命中 HTML/JS 重定向 -> {resolved} (raw={next_ref})"
                     ));
@@ -508,20 +512,13 @@ impl StudentClient {
                         let Ok(next) = resolve_url(&url, &loc) else {
                             break;
                         };
-                        let mut found_param = false;
-                        if wlanuserip.is_none()
-                            && let Some(uip) = extract_query_param(&next, "wlanuserip")
-                        {
-                            wlanuserip = Some(uip);
-                            found_param = true;
+                        if wlanuserip.is_none() {
+                            wlanuserip = extract_query_param(&next, "wlanuserip");
                         }
-                        if wlanacip.is_none()
-                            && let Some(aip) = extract_query_param(&next, "wlanacip")
-                        {
-                            wlanacip = Some(aip);
-                            found_param = true;
+                        if wlanacip.is_none() {
+                            wlanacip = extract_query_param(&next, "wlanacip");
                         }
-                        if found_param {
+                        if portal_url_candidate.is_none() && url_carries_portal_params(&next) {
                             portal_url_candidate = Some(next.clone());
                         }
                         trace(format!("[探测] 第 {hop} 跳 HTTP 重定向 -> {next}"));
@@ -547,20 +544,13 @@ impl StudentClient {
                             && let Ok(next) = resolve_url(&url, &next_ref)
                             && next != url
                         {
-                            let mut found_param = false;
-                            if wlanuserip.is_none()
-                                && let Some(uip) = extract_query_param(&next, "wlanuserip")
-                            {
-                                wlanuserip = Some(uip);
-                                found_param = true;
+                            if wlanuserip.is_none() {
+                                wlanuserip = extract_query_param(&next, "wlanuserip");
                             }
-                            if wlanacip.is_none()
-                                && let Some(aip) = extract_query_param(&next, "wlanacip")
-                            {
-                                wlanacip = Some(aip);
-                                found_param = true;
+                            if wlanacip.is_none() {
+                                wlanacip = extract_query_param(&next, "wlanacip");
                             }
-                            if found_param {
+                            if portal_url_candidate.is_none() && url_carries_portal_params(&next) {
                                 portal_url_candidate = Some(next.clone());
                             }
                             trace(format!(
@@ -574,7 +564,9 @@ impl StudentClient {
                             body.len(),
                             summarize_body(&body, 500)
                         ));
-                        portal_url_candidate = Some(url.clone());
+                        if portal_url_candidate.is_none() {
+                            portal_url_candidate = Some(url.clone());
+                        }
                         last_body = body;
                         break;
                     }
@@ -592,6 +584,7 @@ impl StudentClient {
 
             let econfig = extract_portal_econfig(&last_body);
             if skip_hops
+                && portal_url_candidate.is_none()
                 && let Some(ticket_url) = econfig.ticket_url.as_deref()
                 && let Some(node) = extract_query_param(ticket_url, "portal_node")
             {
@@ -626,7 +619,7 @@ impl StudentClient {
                 });
 
             trace(format!(
-                "[探测] 解析汇总: final_url={url}, userip={wlanuserip_opt:?}, acip={wlanacip_opt:?}, ticket_url={:?}, auth_url={:?}, servers={discovered_servers:?}",
+                "[探测] 解析汇总: final_url={url}, portal_url={portal_url_candidate:?}, userip={wlanuserip_opt:?}, acip={wlanacip_opt:?}, ticket_url={:?}, auth_url={:?}, servers={discovered_servers:?}",
                 econfig.ticket_url, econfig.auth_url
             ));
 
@@ -1180,6 +1173,11 @@ fn summarize_body(body: &str, max_chars: usize) -> String {
     } else {
         trimmed.to_string()
     }
+}
+
+fn url_carries_portal_params(raw_url: &str) -> bool {
+    extract_query_param(raw_url, "wlanuserip").is_some()
+        || extract_query_param(raw_url, "wlanacip").is_some()
 }
 
 fn extract_query_param(raw_url: &str, key: &str) -> Option<String> {
