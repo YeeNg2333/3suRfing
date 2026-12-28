@@ -2,6 +2,8 @@
 
 #[cfg(target_os = "macos")]
 pub mod macos;
+#[cfg(target_os = "windows")]
+pub mod windows;
 
 use std::path::{Path, PathBuf};
 
@@ -124,13 +126,28 @@ pub fn decrypt_secret(token: &str, key: &[u8; 32]) -> Result<String, PlatformErr
 }
 
 #[cfg(target_os = "macos")]
+pub use macos::AUTOSTART_LABEL;
+#[cfg(target_os = "windows")]
+pub use windows::AUTOSTART_LABEL;
+
+#[cfg(target_os = "macos")]
 pub fn read_hardware_uuid() -> Result<String, PlatformError> {
     macos::read_hardware_uuid()
+}
+
+#[cfg(target_os = "windows")]
+pub fn read_hardware_uuid() -> Result<String, PlatformError> {
+    windows::read_hardware_uuid()
 }
 
 #[cfg(target_os = "macos")]
 pub fn default_config_path() -> PathBuf {
     macos::default_config_path()
+}
+
+#[cfg(target_os = "windows")]
+pub fn default_config_path() -> PathBuf {
+    windows::default_config_path()
 }
 
 #[cfg(target_os = "macos")]
@@ -141,6 +158,11 @@ pub fn set_autostart(enabled: bool, executable_path: &Path) -> Result<(), Platfo
     } else {
         macos::disable_autostart_at(&path)
     }
+}
+
+#[cfg(target_os = "windows")]
+pub fn set_autostart(enabled: bool, executable_path: &Path) -> Result<(), PlatformError> {
+    windows::set_autostart(enabled, executable_path)
 }
 
 #[cfg(test)]
@@ -207,7 +229,44 @@ mod tests {
         let loaded = AppConfig::load(&path).expect("reload config");
         assert_eq!(loaded, cfg);
 
+        // Save a second time over the existing file (verifies overwrite-on-rename).
+        cfg.auth_mode = "teacher".to_string();
+        cfg.save(&path).expect("overwrite config");
+        let reloaded = AppConfig::load(&path).expect("reload overwritten config");
+        assert_eq!(reloaded, cfg);
+
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn hardware_uuid_reads_non_empty_on_windows() {
+        let uuid = read_hardware_uuid().expect("MachineGuid");
+        assert!(!uuid.is_empty());
+        assert!(uuid.len() >= 16);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn registry_run_autostart_idempotent_in_temp_key() {
+        use windows_registry::CURRENT_USER;
+
+        let subkey = format!(r"Software\3suRfingTest_{}", std::process::id());
+        let value_name = "3suRfing";
+        let exe = Path::new(r"C:\Apps\3suRfing.exe");
+        let _ = CURRENT_USER.remove_tree(&subkey);
+
+        windows::enable_autostart_in(CURRENT_USER, &subkey, value_name, exe).expect("enable 1");
+        windows::enable_autostart_in(CURRENT_USER, &subkey, value_name, exe).expect("enable 2");
+        let key = CURRENT_USER.open(&subkey).expect("open temp key");
+        let val = key.get_string(value_name).expect("get string");
+        assert_eq!(val, r#""C:\Apps\3suRfing.exe""#);
+        drop(key);
+
+        windows::disable_autostart_in(CURRENT_USER, &subkey, value_name).expect("disable 1");
+        windows::disable_autostart_in(CURRENT_USER, &subkey, value_name).expect("disable 2");
+
+        let _ = CURRENT_USER.remove_tree(&subkey);
     }
 
     #[cfg(target_os = "macos")]

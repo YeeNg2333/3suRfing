@@ -262,7 +262,7 @@ impl MainView {
                 Ok(()) => {
                     self.autostart = next;
                     self.push_log(if next {
-                        "已开启开机自启（LaunchAgents）".to_string()
+                        format!("已开启开机自启（{}）", platform::AUTOSTART_LABEL)
                     } else {
                         "已关闭开机自启".to_string()
                     });
