@@ -139,6 +139,9 @@ fn build_http_client(timeout: Duration) -> Result<reqwest::Client, TeacherError>
         .dns_resolver(std::sync::Arc::new(
             crate::protocol::client::FallbackDnsResolver,
         ))
+        // Campus BRAS redirect engines match `Host:` case-sensitively; hyper writes
+        // lowercase header names by default.
+        .http1_title_case_headers()
         .timeout(timeout)
         .build()
         .map_err(|e| TeacherError::Http(crate::protocol::client::format_error_chain(&e)))

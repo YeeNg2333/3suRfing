@@ -465,6 +465,7 @@ async fn backend_loop(
     let probe_client = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
+        .http1_title_case_headers()
         .timeout(Duration::from_secs(4))
         .build()
         .expect("probe client");

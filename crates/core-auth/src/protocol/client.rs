@@ -259,6 +259,9 @@ impl StudentClient {
             .no_proxy()
             .redirect(Policy::none())
             .dns_resolver(Arc::new(FallbackDnsResolver))
+            // Campus BRAS redirect engines match `Host:` case-sensitively; hyper writes
+            // lowercase header names by default, which makes them skip the 302 hijack.
+            .http1_title_case_headers()
             .connect_timeout(connect_timeout)
             .timeout(op_timeout)
             .build()

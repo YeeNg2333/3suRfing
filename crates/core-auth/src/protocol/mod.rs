@@ -558,4 +558,39 @@ mod tests {
             Some(std::net::Ipv4Addr::LOCALHOST)
         );
     }
+
+    #[tokio::test]
+    async fn probe_request_uses_title_case_headers() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let captured = Arc::new(std::sync::Mutex::new(String::new()));
+        let cap = Arc::clone(&captured);
+        tokio::spawn(async move {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                return;
+            };
+            let mut buf = vec![0u8; 4096];
+            let n = stream.read(&mut buf).await.unwrap_or(0);
+            *cap.lock().unwrap() = String::from_utf8_lossy(&buf[..n]).to_string();
+            let _ = stream
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\nConnection: close\r\n\r\nhello world",
+                )
+                .await;
+        });
+
+        let client = StudentClient::new(Duration::from_secs(2), Duration::from_secs(2)).unwrap();
+        let probe = format!("http://{addr}/generate_204");
+        let _ = client.detect_portal(&[&probe]).await;
+
+        let raw = captured.lock().unwrap().clone();
+        assert!(
+            raw.contains("\r\nHost: "),
+            "probe must send title-case Host header, got: {raw}"
+        );
+        assert!(
+            raw.contains("\r\nUser-Agent: "),
+            "probe must send title-case User-Agent header, got: {raw}"
+        );
+    }
 }
