@@ -119,6 +119,12 @@ impl MainView {
                 // Drain backend updates.
                 let mut changed = false;
                 while let Ok(update) = ui_rx.try_recv() {
+                    if matches!(update, UiUpdate::Quit) {
+                        cx.update(|app| {
+                            app.quit();
+                        });
+                        return;
+                    }
                     changed = true;
                     let _ = this.update(cx, |view, cx| {
                         match update {
@@ -134,6 +140,7 @@ impl MainView {
                                 view.wlanuserip = p.wlanuserip;
                                 view.save_config();
                             }
+                            UiUpdate::Quit => unreachable!("handled above"),
                         }
                         cx.notify();
                     });

@@ -44,6 +44,7 @@ pub enum UiUpdate {
     StateChanged(SessionState),
     Log(String),
     PortalDetected(PortalParams),
+    Quit,
 }
 
 pub struct BackendHandle {
@@ -481,6 +482,7 @@ async fn backend_loop(
             } => {
                 stop_watchdog(&mut wd_shutdown_tx, &mut wd_handle).await;
                 shared.lock().await.logout_active(&ui_tx).await;
+                let _ = ui_tx.send(UiUpdate::Quit);
                 break;
             }
         }
