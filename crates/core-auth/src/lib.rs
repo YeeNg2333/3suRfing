@@ -1,1 +1,3 @@
 //! Core authentication library for 3suRfing.
+
+pub mod cipher;
