@@ -31,18 +31,20 @@ fn build_tray_icon() -> Option<(tray_icon::TrayIcon, String, String)> {
     Some((tray, show_id, quit_id))
 }
 
+struct TrayHolder(#[allow(dead_code)] Option<tray_icon::TrayIcon>);
+impl gpui::Global for TrayHolder {}
+
 fn main() {
     let (backend, ui_rx) = BackendHandle::spawn();
     let backend = Arc::new(backend);
     let backend_for_quit = Arc::clone(&backend);
 
-    let (tray_guard, show_id, quit_id) = match build_tray_icon() {
-        Some((tray, s, q)) => (Some(tray), s, q),
-        None => (None, String::new(), String::new()),
-    };
-
     application().run(move |cx: &mut App| {
-        let _keep_tray = &tray_guard;
+        let (tray_guard, show_id, quit_id) = match build_tray_icon() {
+            Some((tray, s, q)) => (Some(tray), s, q),
+            None => (None, String::new(), String::new()),
+        };
+        cx.set_global(TrayHolder(tray_guard));
 
         cx.on_app_quit(move |_cx| {
             let b = Arc::clone(&backend_for_quit);
