@@ -1,0 +1,64 @@
+name: Release macOS
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos:
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        run: cargo fmt --check
+
+      - name: Run Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run tests
+        run: cargo test --workspace
+
+      - name: Build release binary
+        run: cargo build -p app --release
+
+      - name: Bundle 3suRfing.app
+        run: bash scripts/bundle_macos.sh release
+
+      - name: Verify no third-party dylib dependencies
+        run: |
+          BIN="target/release/3suRfing.app/Contents/MacOS/3suRfing"
+          otool -L "$BIN"
+          if otool -L "$BIN" | grep -E '(/opt/homebrew|/usr/local)'; then
+            echo "ERROR: Unexpected third-party dylib dependency detected" >&2
+            exit 1
+          fi
+          du -sh "target/release/3suRfing.app"
+
+      - name: Archive 3suRfing.app
+        run: |
+          ditto -c -k --sequesterRsrc --keepParent \
+            "target/release/3suRfing.app" \
+            "3suRfing-macos-arm64.zip"
+          ls -lh "3suRfing-macos-arm64.zip"
+
+      - name: Upload GitHub Release asset
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: 3suRfing-macos-arm64.zip
