@@ -26,3 +26,10 @@
 - [docs/protocols.md](docs/protocols.md) — 学生端 CCTP XML 与教师端 AJAX 协议及探测诊断说明
 - [AGENTS.md](AGENTS.md) — AI Agent 开发规范与验证门禁
 - [First-doc.md](First-doc.md) — 初始重构计划与决策记录
+
+---
+## 实现参考
+本人代码能力仅略高于滚木，本项目（顶真口音）纯纯的AI重构，代码实现参考了两位大佬的项目（
+[绳网认证](https://github.com/Yish1/InterKnot_Auth)
+[ESurfingClient C语言实现](https://github.com/BadGhost520/ESurfingClient-CVersion)
+
