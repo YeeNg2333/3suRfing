@@ -149,7 +149,9 @@ pub enum InitialSession {
     #[default]
     Disconnected,
     /// Start from an already-authenticated session with an optional heartbeat interval.
-    Connected { heartbeat_interval: Option<Duration> },
+    Connected {
+        heartbeat_interval: Option<Duration>,
+    },
 }
 
 /// Run the single-account watchdog loop until `shutdown_rx` becomes `true` or a fatal error occurs.
