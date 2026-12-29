@@ -36,7 +36,7 @@ otool -L target/release/3suRfing.app/Contents/MacOS/3suRfing
 
 ### Windows x86_64
 
-单文件可执行产物通过 `assets/windows/app.rc` 与 `crates/app/build.rs`（`embed-resource`）内嵌 `assets/yish.ico`，由 GitHub Actions `windows-latest` 构建并用 `dumpbin /dependents` 校验未链接 `onnxruntime`、`libssl`/`libcrypto`、`wintun`、`msvcp`、`qt`、`webview2loader` 等禁用运行时 DLL。
+单文件可执行产物通过 `assets/windows/app.rc` 与 `crates/app/build.rs`（`embed-resource`）内嵌 `assets/yeeng.ico`，由 GitHub Actions `windows-latest` 构建并用 `dumpbin /dependents` 校验未链接 `onnxruntime`、`libssl`/`libcrypto`、`wintun`、`msvcp`、`qt`、`webview2loader` 等禁用运行时 DLL。
 
 ## 调试与日志收集
 

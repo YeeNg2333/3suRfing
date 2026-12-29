@@ -14,7 +14,7 @@ use tray_icon::{Icon, TrayIconBuilder};
 use backend::BackendHandle;
 use ui::AppState;
 
-const TRAY_ICON_BYTES: &[u8] = include_bytes!("../../../assets/yish.ico");
+const TRAY_ICON_BYTES: &[u8] = include_bytes!("../../../assets/yeeng.ico");
 const TRAY_ICON_SIZE: u32 = 32;
 
 pub(crate) fn decode_tray_icon_rgba() -> Result<(Vec<u8>, u32, u32), String> {
@@ -99,7 +99,7 @@ mod tests {
 
     #[test]
     fn tray_icon_decodes_to_32x32_rgba() {
-        let (rgba, w, h) = decode_tray_icon_rgba().expect("decode yish.ico");
+        let (rgba, w, h) = decode_tray_icon_rgba().expect("decode yeeng.ico");
         assert_eq!((w, h), (32, 32));
         assert_eq!(rgba.len(), 32 * 32 * 4);
     }
