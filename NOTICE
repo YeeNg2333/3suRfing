@@ -1,0 +1,70 @@
+3suRfing
+Copyright (C) 2026 YeeNg
+
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU General Public License as published by the Free Software
+Foundation, either version 3 of the License, or (at your option) any later
+version (SPDX-License-Identifier: GPL-3.0-or-later). See the LICENSE file for
+the full license text.
+
+================================================================================
+Apache License 2.0 Notice — ESurfingClient-CVersion
+================================================================================
+
+This project references the following Apache-2.0 licensed software:
+
+  ESurfingClient-CVersion
+  https://github.com/BadGhost520/ESurfingClient-CVersion
+  Copyright BadGhost520 and contributors
+  Licensed under the Apache License, Version 2.0
+  http://www.apache.org/licenses/LICENSE-2.0
+
+Statement of modifications / clean re-implementation (Apache-2.0 Section 4(b)):
+  No C source files from ESurfingClient-CVersion are copied into or linked by
+  3suRfing. Instead, `crates/core-auth` contains a clean pure-Rust
+  re-implementation and adaptation of the student CCTP XML protocol logic
+  referenced from ESurfingClient-CVersion, including:
+    - cipher keys and algorithms (double AES-128-CBC, double AES-128-ECB,
+      triple modified-TEA ECB) and CDC-Checksum calculation
+    - portal redirect detection and EConfig parsing
+    - server failover handling
+    - ZSM binary parsing and dynamic algorithm rotation
+    - monotonic-clock keepalive heartbeat and crash-recovery logout state
+
+中文说明：本项目未复制或链接 ESurfingClient-CVersion 的 C 源码；`crates/core-auth`
+是以其为只读蓝本进行的纯 Rust 独立重写与适配实现（涵盖上述学生端 CCTP XML 协议逻辑）。
+
+================================================================================
+Other Referenced Projects and Assets
+================================================================================
+
+1. InterKnot_Auth
+   https://github.com/Yish1/InterKnot_Auth
+   Licensed under the GNU General Public License v3.0 (GPL-3.0).
+   Referenced for business logic and interaction design, including the teacher
+   Web Portal AJAX authentication flow (RSA PKCS#1 v1.5 + captcha), custom
+   `wlanuserip` override, single-account watchdog behavior, machine-ID-bound
+   configuration encryption, and system-tray exit behavior.
+
+   中文说明：参考了教师端 Web Portal AJAX 登录流程、指定 `wlanuserip`、单账号看门狗、
+   机器码绑定配置加密及托盘退出交互行为。
+
+2. ddddocr
+   https://github.com/sml2h3/ddddocr
+   Licensed under the MIT License.
+   Source of the offline captcha OCR model and character set bundled in
+   `assets/common_old.onnx` and `assets/charset_old.json` (initially extracted
+   via InterKnot_Auth).
+
+   中文说明：`assets/common_old.onnx` 与 `assets/charset_old.json` 离线验证码识别模型
+   及字符集源于 ddddocr。
+
+================================================================================
+Non-Affiliation Notice
+================================================================================
+
+3suRfing is an independent pure-Rust implementation and is not affiliated with,
+maintained by, or endorsed by the authors of ESurfingClient-CVersion,
+InterKnot_Auth, or ddddocr.
+
+中文说明：3suRfing 为独立纯 Rust 实现，与上述参考项目的作者无隶属或背书关系。

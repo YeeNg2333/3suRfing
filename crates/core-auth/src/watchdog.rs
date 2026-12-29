@@ -142,23 +142,61 @@ async fn sleep_or_shutdown(duration: Duration, shutdown_rx: &mut watch::Receiver
     }
 }
 
+/// Initial session state when starting [`run_watchdog_with_initial`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum InitialSession {
+    /// Start disconnected and wait for connectivity probes to trigger login.
+    #[default]
+    Disconnected,
+    /// Start from an already-authenticated session with an optional heartbeat interval.
+    Connected {
+        heartbeat_interval: Option<Duration>,
+    },
+}
+
 /// Run the single-account watchdog loop until `shutdown_rx` becomes `true` or a fatal error occurs.
 pub async fn run_watchdog<B: AuthBackend>(
     backend: &B,
     config: WatchdogConfig,
+    events_tx: mpsc::UnboundedSender<WatchdogEvent>,
+    shutdown_rx: watch::Receiver<bool>,
+) {
+    run_watchdog_with_initial(
+        backend,
+        config,
+        InitialSession::Disconnected,
+        events_tx,
+        shutdown_rx,
+    )
+    .await;
+}
+
+/// Run the watchdog loop starting from an explicit [`InitialSession`] state.
+pub async fn run_watchdog_with_initial<B: AuthBackend>(
+    backend: &B,
+    config: WatchdogConfig,
+    initial: InitialSession,
     events_tx: mpsc::UnboundedSender<WatchdogEvent>,
     mut shutdown_rx: watch::Receiver<bool>,
 ) {
     let mut interval = tokio::time::interval(config.check_interval);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
-    let mut is_connected = false;
     let mut needs_auth_hits: u8 = 0;
     let mut retry_attempt: usize = 0;
     let mut recent_logins: VecDeque<Instant> = VecDeque::new();
-    let mut next_heartbeat: Option<Instant> = None;
-
-    emit_state(&events_tx, SessionState::Disconnected);
+    let (mut is_connected, mut next_heartbeat) = match initial {
+        InitialSession::Disconnected => {
+            emit_state(&events_tx, SessionState::Disconnected);
+            (false, None)
+        }
+        InitialSession::Connected { heartbeat_interval } => {
+            let now = Instant::now();
+            recent_logins.push_back(now);
+            emit_state(&events_tx, SessionState::Connected);
+            (true, heartbeat_interval.map(|d| now + d))
+        }
+    };
 
     loop {
         if *shutdown_rx.borrow() {
@@ -334,6 +372,7 @@ mod tests {
         probes: Mutex<VecDeque<ConnectivityStatus>>,
         login_results: Mutex<VecDeque<Result<Option<Duration>, LoginFailure>>>,
         login_calls: AtomicUsize,
+        heartbeat_calls: AtomicUsize,
         logout_calls: AtomicUsize,
     }
 
@@ -346,6 +385,7 @@ mod tests {
                 probes: Mutex::new(probes.into()),
                 login_results: Mutex::new(logins.into()),
                 login_calls: AtomicUsize::new(0),
+                heartbeat_calls: AtomicUsize::new(0),
                 logout_calls: AtomicUsize::new(0),
             }
         }
@@ -370,6 +410,7 @@ mod tests {
         }
 
         async fn heartbeat(&self) -> Result<Duration, LoginFailure> {
+            self.heartbeat_calls.fetch_add(1, Ordering::SeqCst);
             Ok(Duration::from_secs(60))
         }
 
@@ -489,5 +530,63 @@ mod tests {
             }
         }
         assert!(saw_fatal);
+    }
+
+    #[tokio::test]
+    async fn already_connected_session_stays_connected_sends_heartbeat_and_logs_out_on_shutdown() {
+        let backend = std::sync::Arc::new(MockBackend::new(
+            vec![ConnectivityStatus::Online; 10],
+            vec![],
+        ));
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+
+        let b = std::sync::Arc::clone(&backend);
+        let task = tokio::spawn(async move {
+            run_watchdog_with_initial(
+                &*b,
+                fast_config(),
+                InitialSession::Connected {
+                    heartbeat_interval: Some(Duration::from_millis(25)),
+                },
+                tx,
+                shutdown_rx,
+            )
+            .await;
+        });
+
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        let mut states_before_shutdown = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            if let WatchdogEvent::StateChanged(st) = ev {
+                states_before_shutdown.push(st);
+            }
+        }
+        assert_eq!(
+            states_before_shutdown.first(),
+            Some(&SessionState::Connected),
+            "watchdog started from Connected must emit Connected first, got {states_before_shutdown:?}"
+        );
+        assert!(
+            !states_before_shutdown.contains(&SessionState::Disconnected),
+            "watchdog must not emit Disconnected while online, got {states_before_shutdown:?}"
+        );
+        assert_eq!(backend.login_calls.load(Ordering::SeqCst), 0);
+        assert!(
+            backend.heartbeat_calls.load(Ordering::SeqCst) >= 1,
+            "watchdog must send heartbeat for initially connected session"
+        );
+
+        shutdown_tx.send(true).unwrap();
+        task.await.unwrap();
+        assert_eq!(backend.logout_calls.load(Ordering::SeqCst), 1);
+
+        let mut last_state = None;
+        while let Ok(ev) = rx.try_recv() {
+            if let WatchdogEvent::StateChanged(st) = ev {
+                last_state = Some(st);
+            }
+        }
+        assert_eq!(last_state, Some(SessionState::Disconnected));
     }
 }
