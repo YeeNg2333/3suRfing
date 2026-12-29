@@ -1,6 +1,14 @@
 # 3suRfing
 
-纯 Rust 原生跨平台天翼校园网（ESurfing）认证客户端，支持 macOS arm64 与 Windows x86_64，零外部动态库、JRE 或 WebView 依赖。
+纯纯的 Rust 原生跨平台天翼校园网（ESurfing）认证客户端，支持 macOS arm64 与 Windows x86_64，零外部动态库、JRE 或 WebView 依赖。
+（等功能基本完善后再推进Linux桌面端）
+
+本人代码能力仅略高于滚木，本项目（顶真口音）纯纯的AI重构，代码实现参考了两位大佬的项目（
+本项目在两个参考项目之间选取了折中路线：有GUI的同时体积不那么大。
+
+Yish1 [绳网认证](https://github.com/Yish1/InterKnot_Auth) GUI布局
+
+BadGhost520 [ESurfingClient C语言实现](https://github.com/BadGhost520/ESurfingClient-CVersion) 学生端登录核心代码
 
 ## 功能
 
@@ -26,12 +34,4 @@
 - [docs/protocols.md](docs/protocols.md) — 学生端 CCTP XML 与教师端 AJAX 协议及探测诊断说明
 - [AGENTS.md](AGENTS.md) — AI Agent 开发规范与验证门禁
 - [First-doc.md](First-doc.md) — 初始重构计划与决策记录
-
----
-## 实现参考
-本人代码能力仅略高于滚木，本项目（顶真口音）纯纯的AI重构，代码实现参考了两位大佬的项目（
-
-Yish1 [绳网认证](https://github.com/Yish1/InterKnot_Auth) GUI布局 ~~本质重写~~
-
-BadGhost520 [ESurfingClient C语言实现](https://github.com/BadGhost520/ESurfingClient-CVersion) 学生端登录核心代码
 
