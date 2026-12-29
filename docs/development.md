@@ -9,14 +9,11 @@
 ## 常用命令
 
 ```bash
-# 代码格式与静态检查
 cargo fmt --check
 cargo clippy --workspace --all-targets -- -D warnings
 
-# 全量单元测试（含本地 Mock HTTP 服务器与机器码读取测试）
 cargo test --workspace
 
-# CLI 冒烟测试（无 GUI）
 cargo run -p core-auth --example cli_smoke -- --help
 ```
 
@@ -30,13 +27,21 @@ cargo run -p core-auth --example cli_smoke -- --help
 cargo build -p app --release
 bash scripts/bundle_macos.sh release
 otool -L target/release/3suRfing.app/Contents/MacOS/3suRfing
+bash scripts/package_dmg.sh release
 ```
 
-产物位于 `target/release/3suRfing.app`，确认 `otool -L` 输出仅包含 `/System/Library/Frameworks/*` 与 `/usr/lib/*`。
+- 应用包位于 `target/release/3suRfing.app`（含绑定 `Info.plist` 与 `AppIcon.icns` 的 ad-hoc 签名），确认 `otool -L` 输出仅包含 `/System/Library/Frameworks/*` 与 `/usr/lib/*`。
+- 磁盘镜像位于 `target/release/3suRfing-macos-arm64.dmg`（UDZO 只读压缩镜像，内含 `3suRfing.app` 与 `/Applications` 拖拽安装软链）。
 
 ### Windows x86_64
 
-单文件可执行产物通过 `assets/windows/app.rc` 与 `crates/app/build.rs`（`embed-resource`）内嵌 `assets/yeeng.ico`，由 GitHub Actions `windows-latest` 构建并用 `dumpbin /dependents` 校验未链接 `onnxruntime`、`libssl`/`libcrypto`、`wintun`、`msvcp`、`qt`、`webview2loader` 等禁用运行时 DLL。
+```powershell
+cargo build -p app --release
+pwsh -File scripts/package_msi.ps1 -Profile release
+```
+
+- 便携单文件位于 `target/release/3suRfing.exe`，通过 `assets/windows/app.rc` 与 `crates/app/build.rs`（`embed-resource`）内嵌 `assets/yeeng.ico`。GitHub Actions `windows-latest` 构建时通过 `dumpbin /dependents` 校验零第三方运行时 DLL，禁止链接 `onnxruntime`、`libssl`/`libcrypto`、`wintun`、`msvcp`、`qt`、`webview2loader`。
+- 安装包位于 `target/release/3suRfing-windows-x86_64.msi`，由 WiX v5（`assets/windows/installer.wxs`）构建为免 UAC 的 `perUser` 安装程序。该安装包将程序写入 `%LOCALAPPDATA%\Programs\3suRfing`，创建开始菜单与桌面快捷方式，并在卸载时清理 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 下的开机自启项。
 
 ## 调试与日志收集
 
@@ -59,4 +64,4 @@ otool -L target/release/3suRfing.app/Contents/MacOS/3suRfing
 - 触发条件：任意 PR、`workflow_dispatch`，以及推送 `v*` 标签。
 - 仓库使用 SHA-256 对象格式，CI 必须使用 `actions/checkout@v7`。
 - 推送 `v*` 标签时，CI **跳过** `cargo clippy` 与 `cargo test`（PR 检查已覆盖），仅执行格式检查与打包；因此发布前必须在本地跑完 [AGENTS.md](../AGENTS.md) 的验证门禁。
-- 推送 `v*` 标签后，CI 自动构建并上传 `3suRfing-macos-arm64.zip` 与 `3suRfing-windows-x86_64.zip` 至对应 GitHub Release。
+- 推送 `v*` 标签后，CI 自动构建并上传 `3suRfing-macos-arm64.dmg`、`3suRfing-macos-arm64.zip`、`3suRfing-windows-x86_64.msi` 与 `3suRfing-windows-x86_64.zip` 至对应 GitHub Release。

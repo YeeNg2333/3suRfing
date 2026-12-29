@@ -25,4 +25,4 @@ Run before finishing code changes. CI skips steps 2 and 3 on `v*` tag pushes, so
 2. `cargo clippy --workspace --all-targets -- -D warnings`
 3. `cargo test --workspace` (requires loopback TCP for mock HTTP tests and host IOKit/registry access for machine-ID tests)
 
-For macOS release packaging checks, run `cargo build -p app --release && bash scripts/bundle_macos.sh release` and confirm `otool -L target/release/3suRfing.app/Contents/MacOS/3suRfing` links only `/System/Library/Frameworks/*` and `/usr/lib/*`.
+For macOS release packaging checks, run `cargo build -p app --release && bash scripts/bundle_macos.sh release && bash scripts/package_dmg.sh release` and confirm `otool -L target/release/3suRfing.app/Contents/MacOS/3suRfing` links only `/System/Library/Frameworks/*` and `/usr/lib/*`.
