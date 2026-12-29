@@ -30,5 +30,8 @@ chmod +x "${MACOS_DIR}/3suRfing"
 cp "${REPO_ROOT}/assets/Info.plist" "${CONTENTS_DIR}/Info.plist"
 cp "${REPO_ROOT}/assets/AppIcon.icns" "${RESOURCES_DIR}/AppIcon.icns"
 
+codesign --force --deep --sign - "${APP_DIR}"
+codesign --verify --deep --strict "${APP_DIR}"
+
 echo "Bundled: ${APP_DIR}"
 du -sh "${APP_DIR}"
