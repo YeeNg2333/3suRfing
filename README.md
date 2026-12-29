@@ -31,6 +31,7 @@
 ## 实现参考
 本人代码能力仅略高于滚木，本项目（顶真口音）纯纯的AI重构，代码实现参考了两位大佬的项目（
 
-[绳网认证](https://github.com/Yish1/InterKnot_Auth)
-[ESurfingClient C语言实现](https://github.com/BadGhost520/ESurfingClient-CVersion)
+Yish1 [绳网认证](https://github.com/Yish1/InterKnot_Auth) GUI布局 ~~本质重写~~
+
+BadGhost520 [ESurfingClient C语言实现](https://github.com/BadGhost520/ESurfingClient-CVersion) 学生端登录核心代码
 
