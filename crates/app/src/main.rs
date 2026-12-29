@@ -1,7 +1,9 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+mod assets;
 mod backend;
 mod platform;
+mod theme;
 mod ui;
 
 use std::sync::Arc;
@@ -67,30 +69,33 @@ fn main() {
     let backend = Arc::new(backend);
     let backend_for_quit = Arc::clone(&backend);
 
-    application().run(move |cx: &mut App| {
-        cx.set_quit_mode(QuitMode::Explicit);
+    application()
+        .with_assets(assets::AppAssets)
+        .run(move |cx: &mut App| {
+            cx.set_quit_mode(QuitMode::Explicit);
 
-        let (tray_guard, show_id, quit_id) = match build_tray_icon() {
-            Some((tray, s, q)) => (Some(tray), s, q),
-            None => (None, String::new(), String::new()),
-        };
-        cx.set_global(TrayHolder(tray_guard));
+            let (tray_guard, show_id, quit_id) = match build_tray_icon() {
+                Some((tray, s, q)) => (Some(tray), s, q),
+                None => (None, String::new(), String::new()),
+            };
+            cx.set_global(TrayHolder(tray_guard));
 
-        cx.on_app_quit(move |_cx| {
-            let b = Arc::clone(&backend_for_quit);
-            async move {
-                b.shutdown_and_logout();
-            }
-        })
-        .detach();
+            cx.on_app_quit(move |_cx| {
+                let b = Arc::clone(&backend_for_quit);
+                async move {
+                    b.shutdown_and_logout();
+                }
+            })
+            .detach();
 
-        let backend_for_state = Arc::clone(&backend);
-        let app_state = cx.new(|cx| AppState::new(backend_for_state, ui_rx, show_id, quit_id, cx));
-        cx.set_global(AppStateHolder(app_state));
+            let backend_for_state = Arc::clone(&backend);
+            let app_state =
+                cx.new(|cx| AppState::new(backend_for_state, ui_rx, show_id, quit_id, cx));
+            cx.set_global(AppStateHolder(app_state));
 
-        let state = cx.global::<AppStateHolder>().0.clone();
-        ui::open_or_focus_main_window(&state, cx);
-    });
+            let state = cx.global::<AppStateHolder>().0.clone();
+            ui::open_or_focus_main_window(&state, cx);
+        });
 }
 
 #[cfg(test)]
