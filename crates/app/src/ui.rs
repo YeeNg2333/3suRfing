@@ -419,15 +419,18 @@ pub fn open_or_focus_main_window(state: &Entity<AppState>, cx: &mut App) {
     cx.activate(true);
 }
 
+const BOTTOM_SNAP_THRESHOLD_PX: f32 = 8.0;
+
 fn is_log_scroll_at_bottom(offset_y: Pixels, max_offset_y: Pixels) -> bool {
-    max_offset_y <= px(0.0) || (offset_y + max_offset_y) <= px(8.0)
+    let distance_from_bottom = offset_y + max_offset_y;
+    max_offset_y <= px(0.0) || distance_from_bottom <= px(BOTTOM_SNAP_THRESHOLD_PX)
 }
 
 pub struct MainView {
     state: Entity<AppState>,
     focus_handle: FocusHandle,
     log_scroll: ScrollHandle,
-    last_rendered_log_seq: u64,
+    last_rendered_log_seq: Option<u64>,
 }
 
 impl Focusable for MainView {
@@ -445,7 +448,7 @@ impl MainView {
             state,
             focus_handle: cx.focus_handle(),
             log_scroll,
-            last_rendered_log_seq: 0,
+            last_rendered_log_seq: None,
         }
     }
 
@@ -688,8 +691,8 @@ impl Render for MainView {
         let session_state = st.state.clone();
         let log_seq = st.log_seq;
         let logs: Vec<String> = st.logs.iter().cloned().collect();
-        if log_seq != self.last_rendered_log_seq {
-            if self.last_rendered_log_seq == 0
+        if self.last_rendered_log_seq != Some(log_seq) {
+            if self.last_rendered_log_seq.is_none()
                 || is_log_scroll_at_bottom(
                     self.log_scroll.offset().y,
                     self.log_scroll.max_offset().y,
@@ -697,7 +700,7 @@ impl Render for MainView {
             {
                 self.log_scroll.scroll_to_bottom();
             }
-            self.last_rendered_log_seq = log_seq;
+            self.last_rendered_log_seq = Some(log_seq);
         }
 
         let is_connected = matches!(
@@ -981,7 +984,6 @@ impl Render for MainView {
             }
         }
 
-        // Live log panel (tail of up to 1000 buffered lines)
         let mut log_col = div()
             .id("log-panel")
             .flex()

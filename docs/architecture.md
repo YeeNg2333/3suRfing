@@ -23,7 +23,7 @@ crates/
 ## 运行时数据流
 
 - **主线程（GPUI）**：持有 `AppState` 与 `MainView`。每 100ms 轮询托盘事件、`UiUpdate` 通道与光标闪烁计数（5 tick ≈ 500ms）。
-- **后台线程（Tokio multi-thread）**：运行 `backend_loop`，消费 `AppCommand`（`Connect`、`Disconnect`、`DetectPortal`、`ShutdownAndLogout`），驱动 `StudentClient`、`TeacherClient`、`CaptchaRecognizer` 与 `run_watchdog`。
+- **后台线程（Tokio multi-thread）**：运行 `backend_loop`，消费 `AppCommand`（`Connect`、`Disconnect`、`DetectPortal`、`ShutdownAndLogout`），驱动 `StudentClient`、`TeacherClient`、`CaptchaRecognizer` 与 `run_watchdog_with_initial`。
 - **退出下线**：捕获托盘退出、GPUI `on_app_quit`、Unix `SIGTERM` 以及 Windows `ctrl_c`/`ctrl_close`/`ctrl_logoff`/`ctrl_shutdown` 信号，在退出前执行 `term.cgi` 或 `/ajax/logout`。
 
 ## 输入框状态模型
