@@ -35,17 +35,109 @@ enum ActiveField {
     WlanUserIp,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct InputState {
+    text: String,
+    /// Cursor position as a Unicode scalar (`char`) index in `0..=text.chars().count()`.
+    cursor: usize,
+}
+
+impl InputState {
+    fn new(text: String) -> Self {
+        let cursor = text.chars().count();
+        Self { text, cursor }
+    }
+
+    fn char_len(&self) -> usize {
+        self.text.chars().count()
+    }
+
+    fn byte_index(&self, char_idx: usize) -> usize {
+        self.text
+            .char_indices()
+            .nth(char_idx)
+            .map_or(self.text.len(), |(i, _)| i)
+    }
+
+    fn insert_str(&mut self, s: &str) {
+        if s.is_empty() {
+            return;
+        }
+        let byte_idx = self.byte_index(self.cursor);
+        self.text.insert_str(byte_idx, s);
+        self.cursor += s.chars().count();
+    }
+
+    fn backspace(&mut self) {
+        if self.cursor == 0 {
+            return;
+        }
+        let end = self.byte_index(self.cursor);
+        let start = self.byte_index(self.cursor - 1);
+        self.text.drain(start..end);
+        self.cursor -= 1;
+    }
+
+    fn delete(&mut self) {
+        let len = self.char_len();
+        if self.cursor >= len {
+            return;
+        }
+        let start = self.byte_index(self.cursor);
+        let end = self.byte_index(self.cursor + 1);
+        self.text.drain(start..end);
+    }
+
+    fn move_left(&mut self) {
+        self.cursor = self.cursor.saturating_sub(1);
+    }
+
+    fn move_right(&mut self) {
+        self.cursor = (self.cursor + 1).min(self.char_len());
+    }
+
+    fn move_home(&mut self) {
+        self.cursor = 0;
+    }
+
+    fn move_end(&mut self) {
+        self.cursor = self.char_len();
+    }
+
+    fn set_text(&mut self, text: String) {
+        self.cursor = text.chars().count();
+        self.text = text;
+    }
+
+    fn split_display(&self, masked: bool) -> (String, String) {
+        let len = self.char_len();
+        let clamped = self.cursor.min(len);
+        if masked {
+            ("•".repeat(clamped), "•".repeat(len - clamped))
+        } else {
+            let byte_idx = self.byte_index(clamped);
+            (
+                self.text[..byte_idx].to_string(),
+                self.text[byte_idx..].to_string(),
+            )
+        }
+    }
+}
+
 pub struct AppState {
     tab: Tab,
     active_field: ActiveField,
+    cursor_visible: bool,
+    cursor_ticks: u8,
     backend: Arc<BackendHandle>,
     config_path: PathBuf,
-    username: String,
-    password: String,
+    log_path: PathBuf,
+    username: InputState,
+    password: InputState,
     auth_mode: AuthMode,
-    esurfing_url: String,
-    wlanacip: String,
-    wlanuserip: String,
+    esurfing_url: InputState,
+    wlanacip: InputState,
+    wlanuserip: InputState,
     save_password: bool,
     enable_watchdog: bool,
     autostart: bool,
@@ -62,9 +154,13 @@ impl AppState {
         cx: &mut Context<Self>,
     ) -> Self {
         let config_path = platform::default_config_path();
+        let log_path = platform::default_log_path();
         let cfg = AppConfig::load(&config_path).unwrap_or_default();
-        let mut logs = VecDeque::with_capacity(MAX_LOG_LINES);
-        logs.push_back("欢迎使用 3suRfing（纯 Rust 原生版）".to_string());
+        let logs = VecDeque::with_capacity(MAX_LOG_LINES);
+        let mut startup_logs = vec![
+            "欢迎使用 3suRfing（纯 Rust 原生版）".to_string(),
+            format!("日志文件：{}", log_path.display()),
+        ];
 
         let password = if cfg.save_password
             && let Some(enc) = &cfg.password_enc
@@ -74,7 +170,7 @@ impl AppState {
             match platform::decrypt_secret(enc, &key) {
                 Ok(p) => p,
                 Err(_) => {
-                    logs.push_back("本地密码解密失败（可能更换设备或文件被篡改）".to_string());
+                    startup_logs.push("本地密码解密失败（可能更换设备或文件被篡改）".to_string());
                     String::new()
                 }
             }
@@ -131,6 +227,16 @@ impl AppState {
                     }
                 }
 
+                // Blink cursor roughly every 500ms (5 x 100ms ticks).
+                let _ = this.update(cx, |state, cx| {
+                    state.cursor_ticks = state.cursor_ticks.wrapping_add(1);
+                    if state.cursor_ticks >= 5 {
+                        state.cursor_ticks = 0;
+                        state.cursor_visible = !state.cursor_visible;
+                        cx.notify();
+                    }
+                });
+
                 // Drain backend updates.
                 let mut changed = false;
                 while let Ok(update) = ui_rx.try_recv() {
@@ -146,13 +252,12 @@ impl AppState {
                             UiUpdate::StateChanged(st) => state.state = st,
                             UiUpdate::Log(msg) => state.push_log(msg),
                             UiUpdate::PortalDetected(p) => {
-                                if !p.portal_url.is_empty()
-                                    && let Ok(parsed) = p.portal_url.split('/').nth(2).ok_or(())
-                                {
-                                    state.esurfing_url = parsed.to_string();
+                                let host = core_auth::teacher::normalize_portal_host(&p.portal_url);
+                                if !host.is_empty() {
+                                    state.esurfing_url.set_text(host);
                                 }
-                                state.wlanacip = p.wlanacip;
-                                state.wlanuserip = p.wlanuserip;
+                                state.wlanacip.set_text(p.wlanacip);
+                                state.wlanuserip.set_text(p.wlanuserip);
                                 state.save_config();
                             }
                             UiUpdate::Quit => unreachable!("handled above"),
@@ -168,33 +273,47 @@ impl AppState {
         })
         .detach();
 
-        Self {
+        let mut this = Self {
             tab: Tab::Login,
             active_field: ActiveField::Username,
+            cursor_visible: true,
+            cursor_ticks: 0,
             backend,
             config_path,
-            username: cfg.username,
-            password,
+            log_path,
+            username: InputState::new(cfg.username),
+            password: InputState::new(password),
             auth_mode,
-            esurfing_url: cfg.esurfing_url,
-            wlanacip: cfg.wlanacip,
-            wlanuserip: cfg.wlanuserip,
+            esurfing_url: InputState::new(cfg.esurfing_url),
+            wlanacip: InputState::new(cfg.wlanacip),
+            wlanuserip: InputState::new(cfg.wlanuserip),
             save_password: cfg.save_password,
             enable_watchdog: cfg.enable_watchdog,
             autostart: cfg.autostart,
             state: SessionState::Disconnected,
             logs,
+        };
+        for line in startup_logs {
+            this.push_log(line);
         }
+        this
     }
 
     fn push_log(&mut self, line: String) {
+        let ts = core_auth::protocol::client::format_local_time();
+        platform::append_log_line(&self.log_path, &ts, &line);
         if self.logs.len() >= MAX_LOG_LINES {
             self.logs.pop_front();
         }
         self.logs.push_back(line);
     }
 
-    fn active_buffer_mut(&mut self) -> &mut String {
+    fn reset_cursor_blink(&mut self) {
+        self.cursor_visible = true;
+        self.cursor_ticks = 0;
+    }
+
+    fn active_input_mut(&mut self) -> &mut InputState {
         match self.active_field {
             ActiveField::Username => &mut self.username,
             ActiveField::Password => &mut self.password,
@@ -205,9 +324,26 @@ impl AppState {
     }
 
     fn save_config(&mut self) {
-        let password_enc = if self.save_password && !self.password.is_empty() {
+        let trimmed_user = self.username.text.trim().to_string();
+        if trimmed_user != self.username.text {
+            self.username.set_text(trimmed_user);
+        }
+        let normalized_portal = core_auth::teacher::normalize_portal_host(&self.esurfing_url.text);
+        if normalized_portal != self.esurfing_url.text {
+            self.esurfing_url.set_text(normalized_portal);
+        }
+        let trimmed_acip = self.wlanacip.text.trim().to_string();
+        if trimmed_acip != self.wlanacip.text {
+            self.wlanacip.set_text(trimmed_acip);
+        }
+        let trimmed_userip = self.wlanuserip.text.trim().to_string();
+        if trimmed_userip != self.wlanuserip.text {
+            self.wlanuserip.set_text(trimmed_userip);
+        }
+
+        let password_enc = if self.save_password && !self.password.text.is_empty() {
             platform::read_hardware_uuid().ok().and_then(|uuid| {
-                platform::encrypt_secret(&self.password, &platform::derive_key(&uuid)).ok()
+                platform::encrypt_secret(&self.password.text, &platform::derive_key(&uuid)).ok()
             })
         } else {
             None
@@ -220,12 +356,12 @@ impl AppState {
         };
 
         let cfg = AppConfig {
-            username: self.username.clone(),
+            username: self.username.text.clone(),
             password_enc,
             auth_mode: mode_str.to_string(),
-            esurfing_url: self.esurfing_url.clone(),
-            wlanacip: self.wlanacip.clone(),
-            wlanuserip: self.wlanuserip.clone(),
+            esurfing_url: self.esurfing_url.text.clone(),
+            wlanacip: self.wlanacip.text.clone(),
+            wlanuserip: self.wlanuserip.text.clone(),
             save_password: self.save_password,
             auto_connect: false,
             enable_watchdog: self.enable_watchdog,
@@ -315,20 +451,65 @@ impl MainView {
             if let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) {
                 self.state.update(cx, |state, cx| {
                     state
-                        .active_buffer_mut()
-                        .push_str(text.trim_end_matches(['\r', '\n']));
+                        .active_input_mut()
+                        .insert_str(text.trim_end_matches(['\r', '\n']));
+                    state.reset_cursor_blink();
                     cx.notify();
                 });
             }
             return;
         }
 
-        if keystroke.key == "backspace" {
-            self.state.update(cx, |state, cx| {
-                state.active_buffer_mut().pop();
-                cx.notify();
-            });
-            return;
+        match keystroke.key.as_str() {
+            "backspace" => {
+                self.state.update(cx, |state, cx| {
+                    state.active_input_mut().backspace();
+                    state.reset_cursor_blink();
+                    cx.notify();
+                });
+                return;
+            }
+            "delete" => {
+                self.state.update(cx, |state, cx| {
+                    state.active_input_mut().delete();
+                    state.reset_cursor_blink();
+                    cx.notify();
+                });
+                return;
+            }
+            "left" => {
+                self.state.update(cx, |state, cx| {
+                    state.active_input_mut().move_left();
+                    state.reset_cursor_blink();
+                    cx.notify();
+                });
+                return;
+            }
+            "right" => {
+                self.state.update(cx, |state, cx| {
+                    state.active_input_mut().move_right();
+                    state.reset_cursor_blink();
+                    cx.notify();
+                });
+                return;
+            }
+            "home" => {
+                self.state.update(cx, |state, cx| {
+                    state.active_input_mut().move_home();
+                    state.reset_cursor_blink();
+                    cx.notify();
+                });
+                return;
+            }
+            "end" => {
+                self.state.update(cx, |state, cx| {
+                    state.active_input_mut().move_end();
+                    state.reset_cursor_blink();
+                    cx.notify();
+                });
+                return;
+            }
+            _ => {}
         }
 
         if let Some(ch) = &keystroke.key_char
@@ -337,7 +518,8 @@ impl MainView {
             && !ch.chars().any(char::is_control)
         {
             self.state.update(cx, |state, cx| {
-                state.active_buffer_mut().push_str(ch);
+                state.active_input_mut().insert_str(ch);
+                state.reset_cursor_blink();
                 cx.notify();
             });
         }
@@ -347,21 +529,38 @@ impl MainView {
         &self,
         id: &'static str,
         label: &'static str,
-        value: &str,
+        input: &InputState,
         masked: bool,
         field: ActiveField,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let focused = self.state.read(cx).active_field == field;
-        let display: SharedString = if value.is_empty() {
-            "点击输入...".into()
-        } else if masked {
-            "•".repeat(value.chars().count()).into()
-        } else {
-            value.to_string().into()
-        };
-        let text_color = if value.is_empty() { 0x6c7086 } else { 0xcdd6f4 };
+        let st = self.state.read(cx);
+        let focused = st.active_field == field;
+        let cursor_visible = st.cursor_visible;
         let border_color = if focused { 0x89b4fa } else { 0x45475a };
+        let caret_color = if focused && cursor_visible {
+            0x89b4fa
+        } else {
+            0x313244
+        };
+        let caret = div().w(px(1.5)).h(px(16.0)).bg(rgb(caret_color));
+
+        let mut content = div().flex().flex_row().items_center();
+        if input.text.is_empty() {
+            if focused {
+                content = content.child(caret);
+            }
+            content = content.child(div().text_color(rgb(0x6c7086)).child("点击输入..."));
+        } else {
+            let (before, after) = input.split_display(masked);
+            content = content
+                .text_color(rgb(0xcdd6f4))
+                .child(SharedString::from(before));
+            if focused {
+                content = content.child(caret);
+            }
+            content = content.child(SharedString::from(after));
+        }
 
         div()
             .flex()
@@ -378,16 +577,19 @@ impl MainView {
                     .border_1()
                     .border_color(rgb(border_color))
                     .text_sm()
-                    .text_color(rgb(text_color))
-                    .cursor_pointer()
+                    .cursor_text()
                     .on_click(cx.listener(move |view, _, window, cx| {
                         view.state.update(cx, |state, cx| {
-                            state.active_field = field;
+                            if state.active_field != field {
+                                state.active_field = field;
+                                state.active_input_mut().move_end();
+                            }
+                            state.reset_cursor_blink();
                             cx.notify();
                         });
                         window.focus(&view.focus_handle, cx);
                     }))
-                    .child(display),
+                    .child(content),
             )
     }
 
@@ -666,12 +868,12 @@ impl Render for MainView {
                                     } else {
                                         state.save_config();
                                         state.backend.send(AppCommand::Connect(ConnectRequest {
-                                            username: state.username.clone(),
-                                            password: state.password.clone(),
+                                            username: state.username.text.clone(),
+                                            password: state.password.text.clone(),
                                             auth_mode: state.auth_mode,
-                                            esurfing_url: state.esurfing_url.clone(),
-                                            wlanacip: state.wlanacip.clone(),
-                                            wlanuserip: state.wlanuserip.clone(),
+                                            esurfing_url: state.esurfing_url.text.clone(),
+                                            wlanacip: state.wlanacip.text.clone(),
+                                            wlanuserip: state.wlanuserip.text.clone(),
                                             enable_watchdog: state.enable_watchdog,
                                         }));
                                     }
@@ -768,7 +970,79 @@ impl Render for MainView {
             log_col = log_col.child(div().text_xs().text_color(rgb(0xa6adc8)).child(line));
         }
 
-        root.child(div().text_xs().text_color(rgb(0x6c7086)).child("运行日志"))
-            .child(log_col)
+        root.child(
+            div()
+                .flex()
+                .justify_between()
+                .items_center()
+                .child(div().text_xs().text_color(rgb(0x6c7086)).child("运行日志"))
+                .child(
+                    div()
+                        .id("btn-copy-logs")
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .bg(rgb(0x313244))
+                        .text_xs()
+                        .text_color(rgb(0xcdd6f4))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            let all_logs = view
+                                .state
+                                .read(cx)
+                                .logs
+                                .iter()
+                                .cloned()
+                                .collect::<Vec<_>>()
+                                .join("\n");
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(all_logs));
+                            view.state.update(cx, |state, cx| {
+                                state.push_log("已复制运行日志到剪贴板".to_string());
+                                cx.notify();
+                            });
+                        }))
+                        .child("复制日志"),
+                ),
+        )
+        .child(log_col)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::InputState;
+
+    #[test]
+    fn input_state_cursor_movement_and_editing() {
+        let mut s = InputState::new("ab中c".into());
+        assert_eq!(s.split_display(false), ("ab中c".into(), "".into()));
+
+        s.move_left();
+        s.move_left();
+        assert_eq!(s.split_display(false), ("ab".into(), "中c".into()));
+        assert_eq!(s.split_display(true), ("••".into(), "••".into()));
+
+        s.insert_str("X");
+        assert_eq!(s.text, "abX中c");
+        assert_eq!(s.split_display(false), ("abX".into(), "中c".into()));
+
+        s.backspace();
+        assert_eq!(s.text, "ab中c");
+
+        s.delete();
+        assert_eq!(s.text, "abc");
+        assert_eq!(s.split_display(false), ("ab".into(), "c".into()));
+
+        s.move_home();
+        s.backspace();
+        assert_eq!(s.text, "abc");
+        s.insert_str("0");
+        assert_eq!(s.text, "0abc");
+
+        s.move_end();
+        s.delete();
+        s.move_right();
+        assert_eq!(s.text, "0abc");
+        assert_eq!(s.split_display(false), ("0abc".into(), "".into()));
     }
 }

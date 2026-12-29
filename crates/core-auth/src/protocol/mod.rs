@@ -7,8 +7,8 @@ use thiserror::Error;
 use crate::cipher::CipherError;
 
 pub use client::{
-    ActiveSession, DEFAULT_AUTH_SERVERS, DEFAULT_PROBE_URLS, LogoutState, PortalParams,
-    SessionIdentity, StudentClient,
+    ActiveSession, DEFAULT_AUTH_SERVERS, DEFAULT_PORTAL_IP, DEFAULT_PROBE_URLS, LogoutState,
+    PortalParams, SessionIdentity, StudentClient, local_ipv4_toward,
 };
 pub use error_code::AuthErrorKind;
 
@@ -20,6 +20,8 @@ pub enum ProtocolError {
     Http(String),
     #[error("captive portal not detected")]
     PortalNotFound,
+    #[error("当前网络已连通互联网，未触发校园网认证重定向（若需重新探测请先断开校园网或热点）")]
+    AlreadyOnline,
     #[error("missing portal parameter: {0}")]
     MissingPortalParam(&'static str),
     #[error("no available authentication servers")]
@@ -201,6 +203,166 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn detect_portal_preserves_params_from_intermediate_hop_case_insensitively() {
+        let base_holder = Arc::new(tokio::sync::OnceCell::<String>::new());
+        let bh = Arc::clone(&base_holder);
+        let base = spawn_mock(move |_m, path, _b| {
+            let bh = Arc::clone(&bh);
+            async move {
+                let b = bh.get().unwrap();
+                if path == "/probe" {
+                    (
+                        "302 Found".into(),
+                        vec![(
+                            "Location".into(),
+                            format!("{b}/hop?wlanUserIp=10.2.3.4&wlanAcIp=10.8.7.6"),
+                        )],
+                        Vec::new(),
+                    )
+                } else if path.starts_with("/hop") {
+                    (
+                        "302 Found".into(),
+                        vec![("Location".into(), format!("{b}/final"))],
+                        Vec::new(),
+                    )
+                } else if path == "/final" {
+                    ("200 OK".into(), vec![], b"<html></html>".to_vec())
+                } else {
+                    ("404 Not Found".into(), vec![], Vec::new())
+                }
+            }
+        })
+        .await;
+        base_holder.set(base.clone()).unwrap();
+
+        let client = StudentClient::new(Duration::from_secs(2), Duration::from_secs(2)).unwrap();
+        let probe = format!("{base}/probe");
+        let portal = client.detect_portal(&[&probe]).await.unwrap();
+        assert_eq!(portal.wlanuserip, "10.2.3.4");
+        assert_eq!(portal.wlanacip, "10.8.7.6");
+    }
+
+    #[tokio::test]
+    async fn detect_portal_with_trace_records_hops_and_handles_direct_econfig() {
+        let base_holder = Arc::new(tokio::sync::OnceCell::<String>::new());
+        let bh = Arc::clone(&base_holder);
+        let base = spawn_mock(move |_m, path, _b| {
+            let bh = Arc::clone(&bh);
+            async move {
+                let b = bh.get().unwrap();
+                if path == "/probe" {
+                    (
+                        "302 Found".into(),
+                        vec![("Location".into(), format!("{b}/bounce"))],
+                        Vec::new(),
+                    )
+                } else if path == "/bounce" {
+                    let html = format!(
+                        "<html><head><meta http-equiv=\"refresh\" content=\"0;url={b}/portal?wlanuserip=10.1.2.3&wlanacip=10.9.8.7\"></head></html>"
+                    );
+                    ("200 OK".into(), vec![], html.into_bytes())
+                } else if path.starts_with("/portal") {
+                    ("200 OK".into(), vec![], b"<html>ok</html>".to_vec())
+                } else if path == "/direct" {
+                    let html = "<!--//config.campus.js.chinatelecom.com\n<ticket-url><![CDATA[http://14.146.227.141:7001/ticket.cgi?wlanuserip=10.3.3.3&wlanacip=10.4.4.4]]></ticket-url>\n//config.campus.js.chinatelecom.com-->";
+                    ("200 OK".into(), vec![], html.as_bytes().to_vec())
+                } else {
+                    ("404 Not Found".into(), vec![], Vec::new())
+                }
+            }
+        })
+        .await;
+        base_holder.set(base.clone()).unwrap();
+
+        let client = StudentClient::new(Duration::from_secs(2), Duration::from_secs(2)).unwrap();
+        let probe = format!("{base}/probe");
+        let mut traces = Vec::new();
+        let portal = client
+            .detect_portal_with_trace(&[&probe], |line| traces.push(line))
+            .await
+            .unwrap();
+        assert_eq!(portal.wlanuserip, "10.1.2.3");
+        assert_eq!(portal.wlanacip, "10.9.8.7");
+        assert!(traces.iter().any(|l| l.contains("命中 HTTP 重定向")));
+        assert!(traces.iter().any(|l| l.contains("HTML/JS 重定向")));
+        assert!(traces.iter().any(|l| l.contains("解析汇总")));
+
+        let direct = format!("{base}/direct");
+        let mut direct_traces = Vec::new();
+        let direct_portal = client
+            .detect_portal_with_trace(&[&direct], |line| direct_traces.push(line))
+            .await
+            .unwrap();
+        assert_eq!(direct_portal.wlanuserip, "10.3.3.3");
+        assert_eq!(direct_portal.wlanacip, "10.4.4.4");
+        assert_eq!(
+            direct_portal.discovered_servers,
+            vec!["14.146.227.141:7001"]
+        );
+        assert!(
+            direct_traces
+                .iter()
+                .any(|l| l.contains("直接包含 EConfig 配置块"))
+        );
+    }
+
+    #[tokio::test]
+    async fn detect_portal_skips_non_portal_redirect_and_succeeds_on_next_probe() {
+        let base_holder = Arc::new(tokio::sync::OnceCell::<String>::new());
+        let bh = Arc::clone(&base_holder);
+        let base = spawn_mock(move |_m, path, _b| {
+            let bh = Arc::clone(&bh);
+            async move {
+                let b = bh.get().unwrap();
+                if path == "/probe1" {
+                    (
+                        "302 Found".into(),
+                        vec![("Location".into(), format!("{b}/public_home"))],
+                        Vec::new(),
+                    )
+                } else if path == "/public_home" {
+                    ("200 OK".into(), vec![], b"<html>home</html>".to_vec())
+                } else if path == "/probe2" {
+                    (
+                        "302 Found".into(),
+                        vec![(
+                            "Location".into(),
+                            format!("{b}/portal?wlanacip=10.0.0.1&wlanuserip=10.0.0.2"),
+                        )],
+                        Vec::new(),
+                    )
+                } else if path.starts_with("/portal") {
+                    ("200 OK".into(), vec![], b"<html>login</html>".to_vec())
+                } else {
+                    ("404 Not Found".into(), vec![], Vec::new())
+                }
+            }
+        })
+        .await;
+        base_holder.set(base.clone()).unwrap();
+
+        let client = StudentClient::new(Duration::from_secs(2), Duration::from_secs(2)).unwrap();
+        let p1 = format!("{base}/probe1");
+        let p2 = format!("{base}/probe2");
+        let portal = client.detect_portal(&[&p1, &p2]).await.unwrap();
+        assert_eq!(portal.wlanacip, "10.0.0.1");
+        assert_eq!(portal.wlanuserip, "10.0.0.2");
+    }
+
+    #[tokio::test]
+    async fn detect_portal_reports_already_online_on_204() {
+        let base = spawn_mock(move |_m, _path, _b| async move {
+            ("204 No Content".into(), vec![], Vec::new())
+        })
+        .await;
+
+        let client = StudentClient::new(Duration::from_secs(2), Duration::from_secs(2)).unwrap();
+        let probe = format!("{base}/generate_204");
+        let err = client.detect_portal(&[&probe]).await.unwrap_err();
+        assert!(matches!(err, ProtocolError::AlreadyOnline));
+    }
+
+    #[tokio::test]
     async fn failover_and_algo_rotation_full_lifecycle() {
         const ALGO1: &str = "634D7C6F-581F-47CC-959C-D9265EDAB9B4";
         const ALGO2: &str = "E366503B-B6E5-40A5-BCE1-39001D18D90E";
@@ -377,9 +539,108 @@ mod tests {
             ),
             Some("http://10.0.0.9/login".into())
         );
+        assert_eq!(
+            extract_html_redirect(
+                "<script>window.location.href = '/qs/index.jsp' + location.search;</script>"
+            ),
+            None
+        );
         let cfg = extract_portal_econfig(
             "<!--//config.campus.js.chinatelecom.com\n<ticket-url><![CDATA[http://14.146.227.141:7001/ticket.cgi?wlanuserip=1.1.1.1&wlanacip=2.2.2.2]]></ticket-url>\n//config.campus.js.chinatelecom.com-->",
         );
         assert_eq!(cfg.cluster_servers, vec!["14.146.227.141:7001"]);
+    }
+
+    #[test]
+    fn local_ipv4_toward_loopback() {
+        assert_eq!(
+            local_ipv4_toward(std::net::Ipv4Addr::LOCALHOST),
+            Some(std::net::Ipv4Addr::LOCALHOST)
+        );
+    }
+
+    #[tokio::test]
+    async fn detect_portal_keeps_first_param_redirect_as_portal_url() {
+        let base_holder = Arc::new(tokio::sync::OnceCell::<String>::new());
+        let bh = Arc::clone(&base_holder);
+        let base = spawn_mock(move |_m, path, _b| {
+            let bh = Arc::clone(&bh);
+            async move {
+                let b = bh.get().unwrap();
+                if path == "/probe" {
+                    (
+                        "302 Found".into(),
+                        vec![(
+                            "Location".into(),
+                            format!("{b}/portal?wlanacip=10.0.0.1&wlanuserip=10.0.0.2"),
+                        )],
+                        Vec::new(),
+                    )
+                } else if path.starts_with("/portal") {
+                    (
+                        "302 Found".into(),
+                        vec![(
+                            "Location".into(),
+                            format!(
+                                "{b}/index.cgi?wlanacip=10.0.0.1&wlanuserip=10.0.0.2&portal_node=http://portal.example:10002"
+                            ),
+                        )],
+                        Vec::new(),
+                    )
+                } else if path.starts_with("/index.cgi") {
+                    let html = "<!--//config.campus.js.chinatelecom.com\n<ticket-url><![CDATA[http://14.146.227.141:7001/ticket.cgi?wlanacip=10.0.0.1&wlanuserip=10.0.0.2]]></ticket-url>\n<auth-url><![CDATA[http://14.146.227.141:7001/auth.cgi]]></auth-url>\n//config.campus.js.chinatelecom.com-->";
+                    ("200 OK".into(), vec![], html.as_bytes().to_vec())
+                } else {
+                    ("404 Not Found".into(), vec![], Vec::new())
+                }
+            }
+        })
+        .await;
+        base_holder.set(base.clone()).unwrap();
+
+        let client = StudentClient::new(Duration::from_secs(2), Duration::from_secs(2)).unwrap();
+        let probe = format!("{base}/probe");
+        let portal = client.detect_portal(&[&probe]).await.unwrap();
+        assert_eq!(
+            portal.portal_url,
+            format!("{base}/portal?wlanacip=10.0.0.1&wlanuserip=10.0.0.2"),
+            "portal_url must stay the first redirect target carrying wlanuserip/wlanacip"
+        );
+        assert_eq!(portal.discovered_servers, vec!["14.146.227.141:7001"]);
+    }
+
+    #[tokio::test]
+    async fn probe_request_uses_title_case_headers() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let captured = Arc::new(std::sync::Mutex::new(String::new()));
+        let cap = Arc::clone(&captured);
+        tokio::spawn(async move {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                return;
+            };
+            let mut buf = vec![0u8; 4096];
+            let n = stream.read(&mut buf).await.unwrap_or(0);
+            *cap.lock().unwrap() = String::from_utf8_lossy(&buf[..n]).to_string();
+            let _ = stream
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\nConnection: close\r\n\r\nhello world",
+                )
+                .await;
+        });
+
+        let client = StudentClient::new(Duration::from_secs(2), Duration::from_secs(2)).unwrap();
+        let probe = format!("http://{addr}/generate_204");
+        let _ = client.detect_portal(&[&probe]).await;
+
+        let raw = captured.lock().unwrap().clone();
+        assert!(
+            raw.contains("\r\nHost: "),
+            "probe must send title-case Host header, got: {raw}"
+        );
+        assert!(
+            raw.contains("\r\nUser-Agent: "),
+            "probe must send title-case User-Agent header, got: {raw}"
+        );
     }
 }

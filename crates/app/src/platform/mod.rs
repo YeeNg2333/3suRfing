@@ -5,6 +5,7 @@ pub mod macos;
 #[cfg(target_os = "windows")]
 pub mod windows;
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use aes_gcm::aead::{Aead, KeyInit};
@@ -18,6 +19,7 @@ use thiserror::Error;
 
 const KEY_SALT: &str = "3suRfing2026";
 const NONCE_LEN: usize = 12;
+const MAX_LOG_FILE_BYTES: u64 = 1024 * 1024;
 
 #[derive(Debug, Error)]
 pub enum PlatformError {
@@ -148,6 +150,32 @@ pub fn default_config_path() -> PathBuf {
 #[cfg(target_os = "windows")]
 pub fn default_config_path() -> PathBuf {
     windows::default_config_path()
+}
+
+pub fn default_log_path() -> PathBuf {
+    default_config_path().with_file_name("3surfing.log")
+}
+
+pub fn append_log_line(path: &Path, timestamp: &str, message: &str) {
+    append_log_line_with_limit(path, timestamp, message, MAX_LOG_FILE_BYTES);
+}
+
+fn append_log_line_with_limit(path: &Path, timestamp: &str, message: &str, max_bytes: u64) {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if std::fs::metadata(path).is_ok_and(|meta| meta.len() >= max_bytes) {
+        let rotated = path.with_file_name("3surfing.log.old");
+        let _ = std::fs::remove_file(&rotated);
+        let _ = std::fs::rename(path, &rotated);
+    }
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = writeln!(file, "[{timestamp}] {message}");
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -292,6 +320,32 @@ mod tests {
         macos::disable_autostart_at(&plist).expect("disable 1");
         macos::disable_autostart_at(&plist).expect("disable 2");
         assert!(!plist.exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn log_append_and_rotation_works_in_temp_dir() {
+        let dir = std::env::temp_dir().join(format!("3surfing_log_{}", std::process::id()));
+        let log_path = dir.join("3surfing.log");
+        let old_path = dir.join("3surfing.log.old");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        append_log_line_with_limit(&log_path, "2026-12-28 21:00:00", "first line", 64);
+        append_log_line_with_limit(&log_path, "2026-12-28 21:00:01", "second line here", 64);
+        let content = std::fs::read_to_string(&log_path).expect("read log");
+        assert!(content.contains("[2026-12-28 21:00:00] first line"));
+        assert!(content.contains("[2026-12-28 21:00:01] second line here"));
+        assert!(!old_path.exists());
+
+        // Trigger rotation once current file length >= 64 bytes.
+        append_log_line_with_limit(&log_path, "2026-12-28 21:00:02", "after rotation", 64);
+        assert!(old_path.exists());
+        let old_content = std::fs::read_to_string(&old_path).expect("read rotated log");
+        assert!(old_content.contains("first line"));
+        let new_content = std::fs::read_to_string(&log_path).expect("read new log");
+        assert!(new_content.contains("after rotation"));
+        assert!(!new_content.contains("first line"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

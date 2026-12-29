@@ -4,8 +4,8 @@ use std::sync::mpsc as std_mpsc;
 use std::time::Duration;
 
 use core_auth::protocol::{
-    ActiveSession, DEFAULT_AUTH_SERVERS, DEFAULT_PROBE_URLS, LogoutState, PortalParams,
-    StudentClient,
+    ActiveSession, DEFAULT_AUTH_SERVERS, DEFAULT_PORTAL_IP, DEFAULT_PROBE_URLS, LogoutState,
+    PortalParams, StudentClient, local_ipv4_toward,
 };
 use core_auth::teacher::{
     AuthMode, ResolvedAuthMode, TeacherClient, TeacherSession, resolve_auth_mode,
@@ -127,14 +127,19 @@ impl SharedState {
         req: &ConnectRequest,
         ui_tx: &mpsc::UnboundedSender<UiUpdate>,
     ) -> Result<Option<Duration>, LoginFailure> {
-        let mode = resolve_auth_mode(req.auth_mode, &req.username);
+        let username = req.username.trim().to_string();
+        let mut esurfing_url = core_auth::teacher::normalize_portal_host(&req.esurfing_url);
+        let mut wlanacip = req.wlanacip.trim().to_string();
+        let mut wlanuserip = req.wlanuserip.trim().to_string();
+
+        let mode = resolve_auth_mode(req.auth_mode, &username);
         match mode {
             ResolvedAuthMode::Student => {
-                let mut portal = if !req.wlanuserip.is_empty() && !req.wlanacip.is_empty() {
+                let mut portal = if !wlanuserip.is_empty() && !wlanacip.is_empty() {
                     PortalParams {
-                        portal_url: req.esurfing_url.clone(),
-                        wlanuserip: req.wlanuserip.clone(),
-                        wlanacip: req.wlanacip.clone(),
+                        portal_url: esurfing_url.clone(),
+                        wlanuserip: wlanuserip.clone(),
+                        wlanacip: wlanacip.clone(),
                         school_id: String::new(),
                         school_domain: String::new(),
                         area: String::new(),
@@ -142,16 +147,21 @@ impl SharedState {
                     }
                 } else {
                     Self::log(ui_tx, "正在探测校园网认证门户...");
-                    self.student
-                        .detect_portal(&DEFAULT_PROBE_URLS)
+                    let detected = self
+                        .student
+                        .detect_portal_with_trace(&DEFAULT_PROBE_URLS, |msg| {
+                            Self::log(ui_tx, msg);
+                        })
                         .await
                         .map_err(|e| LoginFailure {
                             kind: core_auth::protocol::AuthErrorKind::Transient,
                             message: e.to_string(),
-                        })?
+                        })?;
+                    let _ = ui_tx.send(UiUpdate::PortalDetected(detected.clone()));
+                    detected
                 };
-                if !req.wlanuserip.is_empty() {
-                    portal.wlanuserip = req.wlanuserip.clone();
+                if !wlanuserip.is_empty() {
+                    portal.wlanuserip = wlanuserip;
                 }
 
                 let servers: Vec<String> = if portal.discovered_servers.is_empty() {
@@ -169,7 +179,7 @@ impl SharedState {
                 );
                 let session = self
                     .student
-                    .login_with_failover(&portal, &req.username, &req.password, &servers)
+                    .login_with_failover(&portal, &username, &req.password, &servers)
                     .await
                     .map_err(|e| match e {
                         core_auth::protocol::ProtocolError::ServerRejected {
@@ -201,25 +211,34 @@ impl SharedState {
                 Ok(Some(hb))
             }
             ResolvedAuthMode::Teacher => {
-                if req.esurfing_url.is_empty()
-                    || req.wlanacip.is_empty()
-                    || req.wlanuserip.is_empty()
-                {
-                    return Err(LoginFailure {
-                        kind: core_auth::protocol::AuthErrorKind::Fatal,
-                        message: "教师端登录需先探测或填写门户地址、AC IP 和用户 IP".into(),
-                    });
+                if esurfing_url.is_empty() || wlanacip.is_empty() || wlanuserip.is_empty() {
+                    Self::log(ui_tx, "教师端缺少门户参数，正在自动探测校园网门户...");
+                    let detected = self
+                        .student
+                        .detect_portal_with_trace(&DEFAULT_PROBE_URLS, |msg| {
+                            Self::log(ui_tx, msg);
+                        })
+                        .await
+                        .map_err(|e| LoginFailure {
+                            kind: core_auth::protocol::AuthErrorKind::Transient,
+                            message: e.to_string(),
+                        })?;
+                    let _ = ui_tx.send(UiUpdate::PortalDetected(detected.clone()));
+                    if esurfing_url.is_empty() {
+                        let host = core_auth::teacher::normalize_portal_host(&detected.portal_url);
+                        esurfing_url = if host.is_empty() {
+                            "enet.10000.gd.cn:10001".to_string()
+                        } else {
+                            host
+                        };
+                    }
+                    if wlanacip.is_empty() {
+                        wlanacip = detected.wlanacip;
+                    }
+                    if wlanuserip.is_empty() {
+                        wlanuserip = detected.wlanuserip;
+                    }
                 }
-
-                Self::log(ui_tx, "教师端获取验证码中...");
-                let img = self
-                    .teacher
-                    .fetch_captcha(&req.esurfing_url, &req.wlanacip, &req.wlanuserip)
-                    .await
-                    .map_err(|e| LoginFailure {
-                        kind: core_auth::protocol::AuthErrorKind::Transient,
-                        message: e.to_string(),
-                    })?;
 
                 if self.ocr.is_none() {
                     Self::log(ui_tx, "首次初始化离线验证码模型...");
@@ -236,28 +255,122 @@ impl SharedState {
                     self.ocr = Some(recognizer);
                 }
 
-                let captcha = {
-                    let ocr = self.ocr.as_ref().expect("ocr initialized");
-                    ocr.recognize(&img).map_err(|e| LoginFailure {
-                        kind: core_auth::protocol::AuthErrorKind::Transient,
-                        message: format!("验证码识别失败: {e}"),
-                    })?
-                };
-                Self::log(ui_tx, format!("离线识别验证码：{captcha}"));
+                let target_ip = esurfing_url
+                    .split(':')
+                    .next()
+                    .and_then(|h| h.parse::<std::net::Ipv4Addr>().ok())
+                    .unwrap_or(DEFAULT_PORTAL_IP);
+                let local_ip = local_ipv4_toward(target_ip);
+                Self::log(
+                    ui_tx,
+                    format!("本机出口 IP: {local_ip:?}，配置的用户 IP: {wlanuserip}"),
+                );
+                if let Some(ip) = local_ip
+                    && ip.to_string() != wlanuserip
+                {
+                    Self::log(
+                        ui_tx,
+                        "⚠ 配置的用户 IP 与本机出口 IP 不一致，若登录失败将自动改用本机 IP 重试",
+                    );
+                }
 
-                let session = self
-                    .teacher
-                    .login(
-                        &req.esurfing_url,
-                        &req.wlanacip,
-                        &req.wlanuserip,
-                        &req.username,
-                        &req.password,
-                        &captcha,
-                    )
-                    .await
-                    .map_err(|e| match e {
-                        core_auth::teacher::TeacherError::Rejected { code, info } => {
+                const MAX_CAPTCHA_ATTEMPTS: usize = 3;
+                let mut attempt: usize = 0;
+                let mut swapped_ip = false;
+                loop {
+                    attempt += 1;
+                    self.teacher.reset_session();
+                    Self::log(
+                        ui_tx,
+                        format!(
+                            "教师端获取验证码中 (portal={esurfing_url}, acip={wlanacip}, userip={wlanuserip})..."
+                        ),
+                    );
+                    let img = self
+                        .teacher
+                        .fetch_captcha(&esurfing_url, &wlanacip, &wlanuserip)
+                        .await
+                        .map_err(|e| LoginFailure {
+                            kind: core_auth::protocol::AuthErrorKind::Transient,
+                            message: e.to_string(),
+                        })?;
+
+                    let captcha = {
+                        let ocr = self.ocr.as_ref().expect("ocr initialized");
+                        ocr.recognize(&img).map_err(|e| LoginFailure {
+                            kind: core_auth::protocol::AuthErrorKind::Transient,
+                            message: format!("验证码识别失败: {e}"),
+                        })?
+                    };
+                    Self::log(ui_tx, format!("离线识别验证码：{captcha}"));
+                    if captcha.chars().count() < 4 && attempt < MAX_CAPTCHA_ATTEMPTS {
+                        Self::log(
+                            ui_tx,
+                            format!(
+                                "离线识别验证码位数异常 ({captcha})，正在重试 ({attempt}/{MAX_CAPTCHA_ATTEMPTS})..."
+                            ),
+                        );
+                        continue;
+                    }
+
+                    match self
+                        .teacher
+                        .login(
+                            &esurfing_url,
+                            &wlanacip,
+                            &wlanuserip,
+                            &username,
+                            &req.password,
+                            &captcha,
+                        )
+                        .await
+                    {
+                        Ok(session) => {
+                            if swapped_ip {
+                                let _ = ui_tx.send(UiUpdate::PortalDetected(PortalParams {
+                                    portal_url: esurfing_url.clone(),
+                                    wlanuserip: wlanuserip.clone(),
+                                    wlanacip: wlanacip.clone(),
+                                    school_id: String::new(),
+                                    school_domain: String::new(),
+                                    area: String::new(),
+                                    discovered_servers: vec![],
+                                }));
+                            }
+                            Self::log(ui_tx, "教师端登录成功");
+                            self.active = Some(ActiveKind::Teacher(session));
+                            return Ok(None);
+                        }
+                        Err(core_auth::teacher::TeacherError::Rejected { code, info }) => {
+                            if (code == "11063000" || info.contains("验证码"))
+                                && attempt < MAX_CAPTCHA_ATTEMPTS
+                            {
+                                Self::log(
+                                    ui_tx,
+                                    format!(
+                                        "验证码校验未通过 ({code}: {info})，重新获取验证码 ({attempt}/{MAX_CAPTCHA_ATTEMPTS})..."
+                                    ),
+                                );
+                                continue;
+                            }
+                            if code == "11010000"
+                                && !swapped_ip
+                                && let Some(ip) = local_ip
+                                && ip.to_string() != wlanuserip
+                            {
+                                Self::log(ui_tx, format!("11010000：改用本机出口 IP {ip} 重试..."));
+                                wlanuserip = ip.to_string();
+                                swapped_ip = true;
+                                continue;
+                            }
+                            if code == "11010000" {
+                                return Err(LoginFailure {
+                                    kind: core_auth::protocol::AuthErrorKind::Transient,
+                                    message: format!(
+                                        "{code}: {info}（BRAS 无该 IP 的待认证会话：请确认本机未通过其他客户端/设备登录、未开启代理/VPN，且用户 IP 为本机校园网 IP {local_ip:?}）"
+                                    ),
+                                });
+                            }
                             let kind = if info.contains("密码")
                                 || info.contains("不存在")
                                 || info.contains("过于频繁")
@@ -266,20 +379,19 @@ impl SharedState {
                             } else {
                                 core_auth::protocol::AuthErrorKind::Transient
                             };
-                            LoginFailure {
+                            return Err(LoginFailure {
                                 kind,
                                 message: format!("{code}: {info}"),
-                            }
+                            });
                         }
-                        other => LoginFailure {
-                            kind: core_auth::protocol::AuthErrorKind::Transient,
-                            message: other.to_string(),
-                        },
-                    })?;
-
-                Self::log(ui_tx, "教师端登录成功");
-                self.active = Some(ActiveKind::Teacher(session));
-                Ok(None)
+                        Err(other) => {
+                            return Err(LoginFailure {
+                                kind: core_auth::protocol::AuthErrorKind::Transient,
+                                message: other.to_string(),
+                            });
+                        }
+                    }
+                }
             }
         }
     }
@@ -353,6 +465,7 @@ async fn backend_loop(
     let probe_client = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
+        .http1_title_case_headers()
         .timeout(Duration::from_secs(4))
         .build()
         .expect("probe client");
@@ -451,17 +564,22 @@ async fn backend_loop(
                     }
                     AppCommand::DetectPortal => {
                         SharedState::log(&ui_tx, "正在探测校园网门户参数...");
+                        let ui_tx_trace = ui_tx.clone();
                         let res = {
                             let s = shared.lock().await;
-                            s.student.detect_portal(&DEFAULT_PROBE_URLS).await
+                            s.student
+                                .detect_portal_with_trace(&DEFAULT_PROBE_URLS, move |msg| {
+                                    SharedState::log(&ui_tx_trace, msg);
+                                })
+                                .await
                         };
                         match res {
                             Ok(portal) => {
                                 SharedState::log(
                                     &ui_tx,
                                     format!(
-                                        "探测成功：userip={} acip={}",
-                                        portal.wlanuserip, portal.wlanacip
+                                        "探测成功：userip={} acip={} portal_url={}",
+                                        portal.wlanuserip, portal.wlanacip, portal.portal_url
                                     ),
                                 );
                                 let _ = ui_tx.send(UiUpdate::PortalDetected(portal));
