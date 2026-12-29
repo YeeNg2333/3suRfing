@@ -8,8 +8,9 @@ use std::time::Duration;
 use core_auth::teacher::AuthMode;
 use core_auth::watchdog::SessionState;
 use gpui::{
-    App, Bounds, Context, Entity, FocusHandle, Focusable, KeyDownEvent, Render, SharedString,
-    Window, WindowBounds, WindowOptions, div, prelude::*, px, rgb, size,
+    App, Bounds, Context, Entity, FocusHandle, Focusable, KeyDownEvent, Pixels, Render,
+    ScrollHandle, SharedString, Window, WindowBounds, WindowOptions, div, prelude::*, px, rgb,
+    size,
 };
 use tokio::sync::mpsc;
 use tray_icon::menu::MenuEvent;
@@ -143,6 +144,7 @@ pub struct AppState {
     autostart: bool,
     state: SessionState,
     logs: VecDeque<String>,
+    log_seq: u64,
 }
 
 impl AppState {
@@ -292,6 +294,7 @@ impl AppState {
             autostart: cfg.autostart,
             state: SessionState::Disconnected,
             logs,
+            log_seq: 0,
         };
         for line in startup_logs {
             this.push_log(line);
@@ -306,6 +309,7 @@ impl AppState {
             self.logs.pop_front();
         }
         self.logs.push_back(line);
+        self.log_seq = self.log_seq.wrapping_add(1);
     }
 
     fn reset_cursor_blink(&mut self) {
@@ -415,9 +419,15 @@ pub fn open_or_focus_main_window(state: &Entity<AppState>, cx: &mut App) {
     cx.activate(true);
 }
 
+fn is_log_scroll_at_bottom(offset_y: Pixels, max_offset_y: Pixels) -> bool {
+    max_offset_y <= px(0.0) || (offset_y + max_offset_y) <= px(8.0)
+}
+
 pub struct MainView {
     state: Entity<AppState>,
     focus_handle: FocusHandle,
+    log_scroll: ScrollHandle,
+    last_rendered_log_seq: u64,
 }
 
 impl Focusable for MainView {
@@ -429,9 +439,13 @@ impl Focusable for MainView {
 impl MainView {
     pub fn new(state: Entity<AppState>, cx: &mut Context<Self>) -> Self {
         cx.observe(&state, |_, _, cx| cx.notify()).detach();
+        let log_scroll = ScrollHandle::new();
+        log_scroll.scroll_to_bottom();
         Self {
             state,
             focus_handle: cx.focus_handle(),
+            log_scroll,
+            last_rendered_log_seq: 0,
         }
     }
 
@@ -672,8 +686,19 @@ impl Render for MainView {
         let enable_watchdog = st.enable_watchdog;
         let autostart = st.autostart;
         let session_state = st.state.clone();
-        let start = st.logs.len().saturating_sub(14);
-        let tail_logs: Vec<String> = st.logs.iter().skip(start).cloned().collect();
+        let log_seq = st.log_seq;
+        let logs: Vec<String> = st.logs.iter().cloned().collect();
+        if log_seq != self.last_rendered_log_seq {
+            if self.last_rendered_log_seq == 0
+                || is_log_scroll_at_bottom(
+                    self.log_scroll.offset().y,
+                    self.log_scroll.max_offset().y,
+                )
+            {
+                self.log_scroll.scroll_to_bottom();
+            }
+            self.last_rendered_log_seq = log_seq;
+        }
 
         let is_connected = matches!(
             session_state,
@@ -958,16 +983,26 @@ impl Render for MainView {
 
         // Live log panel (tail of up to 1000 buffered lines)
         let mut log_col = div()
+            .id("log-panel")
             .flex()
             .flex_col()
             .flex_1()
+            .min_h_0()
             .p_2()
             .gap_1()
             .rounded_md()
             .bg(rgb(0x11111b))
-            .overflow_hidden();
-        for line in tail_logs {
-            log_col = log_col.child(div().text_xs().text_color(rgb(0xa6adc8)).child(line));
+            .overflow_y_scroll()
+            .track_scroll(&self.log_scroll);
+        for line in logs {
+            log_col = log_col.child(
+                div()
+                    .w_full()
+                    .flex_shrink_0()
+                    .text_xs()
+                    .text_color(rgb(0xa6adc8))
+                    .child(line),
+            );
         }
 
         root.child(
@@ -1010,7 +1045,18 @@ impl Render for MainView {
 
 #[cfg(test)]
 mod tests {
-    use super::InputState;
+    use gpui::px;
+
+    use super::{InputState, is_log_scroll_at_bottom};
+
+    #[test]
+    fn log_scroll_bottom_detection_tracks_gpui_negative_offset() {
+        assert!(is_log_scroll_at_bottom(px(0.0), px(0.0)));
+        assert!(is_log_scroll_at_bottom(px(-200.0), px(200.0)));
+        assert!(is_log_scroll_at_bottom(px(-192.0), px(200.0)));
+        assert!(!is_log_scroll_at_bottom(px(-191.0), px(200.0)));
+        assert!(!is_log_scroll_at_bottom(px(0.0), px(200.0)));
+    }
 
     #[test]
     fn input_state_cursor_movement_and_editing() {

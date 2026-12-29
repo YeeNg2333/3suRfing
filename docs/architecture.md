@@ -8,11 +8,11 @@ crates/
 │   ├── cipher/        # CDC-Checksum (MD5)、ZSM UUID 提取、double AES-128 & Triple TEA
 │   ├── protocol/      # StudentClient、FallbackDnsResolver、EConfig/HTML/JS 重定向解析、错误码表、标题大小写请求头
 │   ├── teacher.rs     # TeacherClient (RSA PKCS#1 v1.5 + Cookie 会话)、normalize_portal_host、reset_session
-│   └── watchdog.rs    # 单账号断网看门狗、频率保护、单调时钟心跳与取消下线
+│   └── watchdog.rs    # 单账号断网看门狗、InitialSession 初始会话状态、频率保护、单调时钟心跳与取消下线
 ├── ocr/src/lib.rs     # 灰度二值化、3x3 中值滤波、tract-onnx DynamicQuantizeLSTM 内存转换与 CTC 解码
 └── app/src/
     ├── main.rs        # GPUI 启动、托盘图标构建、退出钩子
-    ├── ui.rs          # AppState / MainView、InputState 光标编辑、500ms 闪烁光标、复制日志
+    ├── ui.rs          # AppState / MainView、InputState 光标编辑、500ms 闪烁光标、可滚动日志栏与复制日志
     ├── backend.rs     # Tokio 后台线程、AppCommand/UiUpdate 通道桥接、看门狗适配与信号处理
     └── platform/
         ├── mod.rs     # 跨平台配置读写、SHA-256 加盐 + AES-256-GCM 加密、3surfing.log 轮转
