@@ -1,6 +1,6 @@
 # 3suRfing
 
-纯纯的 Rust 原生跨平台天翼校园网（ESurfing）认证客户端，支持 macOS arm64 与 Windows x86_64，零外部动态库、JRE 或 WebView 依赖。
+纯纯的 Rust 原生跨平台*校园网*认证客户端，支持 macOS arm64 与 Windows x86_64，零外部动态库、JRE 或 WebView 依赖。
 （等功能基本完善后再推进Linux桌面端）
 
 本人代码能力仅略高于滚木，本项目（顶真口音）纯纯的AI重构，代码实现参考了两位大佬的项目（
