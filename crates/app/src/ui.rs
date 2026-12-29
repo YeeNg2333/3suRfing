@@ -677,7 +677,7 @@ impl Render for MainView {
 
         let is_connected = matches!(
             session_state,
-            SessionState::Connected | SessionState::Connecting
+            SessionState::Connected | SessionState::Connecting | SessionState::Cooldown { .. }
         );
 
         let mut root = div()

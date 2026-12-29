@@ -173,20 +173,28 @@ pub async fn run_watchdog<B: AuthBackend>(
 pub async fn run_watchdog_with_initial<B: AuthBackend>(
     backend: &B,
     config: WatchdogConfig,
-    _initial: InitialSession,
+    initial: InitialSession,
     events_tx: mpsc::UnboundedSender<WatchdogEvent>,
     mut shutdown_rx: watch::Receiver<bool>,
 ) {
     let mut interval = tokio::time::interval(config.check_interval);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
-    let mut is_connected = false;
     let mut needs_auth_hits: u8 = 0;
     let mut retry_attempt: usize = 0;
     let mut recent_logins: VecDeque<Instant> = VecDeque::new();
-    let mut next_heartbeat: Option<Instant> = None;
-
-    emit_state(&events_tx, SessionState::Disconnected);
+    let (mut is_connected, mut next_heartbeat) = match initial {
+        InitialSession::Disconnected => {
+            emit_state(&events_tx, SessionState::Disconnected);
+            (false, None)
+        }
+        InitialSession::Connected { heartbeat_interval } => {
+            let now = Instant::now();
+            recent_logins.push_back(now);
+            emit_state(&events_tx, SessionState::Connected);
+            (true, heartbeat_interval.map(|d| now + d))
+        }
+    };
 
     loop {
         if *shutdown_rx.borrow() {

@@ -11,8 +11,8 @@ use core_auth::teacher::{
     AuthMode, ResolvedAuthMode, TeacherClient, TeacherSession, resolve_auth_mode,
 };
 use core_auth::watchdog::{
-    ConnectivityStatus, LoginFailure, SessionState, WatchdogConfig, WatchdogEvent,
-    check_http_connectivity, run_watchdog,
+    ConnectivityStatus, InitialSession, LoginFailure, SessionState, WatchdogConfig, WatchdogEvent,
+    check_http_connectivity, run_watchdog_with_initial,
 };
 use ocr::CaptchaRecognizer;
 use tokio::sync::{Mutex, mpsc, watch};
@@ -520,7 +520,7 @@ async fn backend_loop(
                             s.do_login(&req, &ui_tx).await
                         };
                         match login_res {
-                            Ok(_) => {
+                            Ok(hb_interval) => {
                                 let _ = ui_tx.send(UiUpdate::StateChanged(SessionState::Connected));
                                 if req.enable_watchdog {
                                     let (stx, srx) = watch::channel(false);
@@ -546,7 +546,16 @@ async fn backend_loop(
                                     };
                                     wd_shutdown_tx = Some(stx);
                                     wd_handle = Some(tokio::spawn(async move {
-                                        run_watchdog(&adapter, WatchdogConfig::default(), ev_tx, srx).await;
+                                        run_watchdog_with_initial(
+                                            &adapter,
+                                            WatchdogConfig::default(),
+                                            InitialSession::Connected {
+                                                heartbeat_interval: hb_interval,
+                                            },
+                                            ev_tx,
+                                            srx,
+                                        )
+                                        .await;
                                     }));
                                 }
                             }
