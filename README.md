@@ -35,3 +35,17 @@ BadGhost520 [ESurfingClient C语言实现](https://github.com/BadGhost520/ESurfi
 - [AGENTS.md](AGENTS.md) — AI Agent 开发规范与验证门禁
 - [First-doc.md](First-doc.md) — 初始重构计划与决策记录
 
+## 致谢与参考
+
+`3suRfing` 是基于纯 Rust 独立重写的原生客户端，与下列参考项目无官方隶属关系。开发过程中参考或复用了以下开源项目的协议文档、设计思路或资源：
+
+- **[InterKnot_Auth](https://github.com/Yish1/InterKnot_Auth)**（`GPL-3.0`）
+  参考了教师端 Web Portal AJAX 认证流程、指定 IP、单账号看门狗、机器码加密及托盘退出等交互行为。
+- **[ESurfingClient-CVersion](https://github.com/BadGhost520/ESurfingClient-CVersion)**（`Apache-2.0`）
+  作为学生端 CCTP XML 协议的只读参考蓝本，对照实现了加解密算法与密钥表、Portal 探测、EConfig 解析、故障转移、ZSM 动态算法轮换、单调时钟心跳与异常恢复登出逻辑。
+- **[ddddocr](https://github.com/sml2h3/ddddocr)**
+  离线验证码识别所使用的 `common_old.onnx` 模型与 `charset_old.json` 字符集来源于该项目（`assets/common_old.onnx`、`assets/charset_old.json`）。
+
+## 许可证
+
+本项目采用 [GPL-3.0-or-later](LICENSE) 许可证开源。
