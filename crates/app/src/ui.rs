@@ -754,6 +754,113 @@ impl Focusable for MainView {
     }
 }
 
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+fn render_windows_titlebar_row(brand: impl IntoElement, window_hovered: bool) -> impl IntoElement {
+    let min_btn = div()
+        .id("win-min")
+        .window_control_area(WindowControlArea::Min)
+        .w(px(45.0))
+        .h_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_color(rgb(theme::INK_PRIMARY))
+        .text_size(px(13.0))
+        .when(window_hovered, |el| {
+            el.hover(|s| s.bg(rgb(theme::TITLEBAR_BTN_HOVER_BG)))
+        })
+        .child("—");
+
+    let max_btn = div()
+        .id("win-max")
+        .window_control_area(WindowControlArea::Max)
+        .w(px(45.0))
+        .h_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_color(rgb(theme::INK_PRIMARY))
+        .text_size(px(12.0))
+        .when(window_hovered, |el| {
+            el.hover(|s| s.bg(rgb(theme::TITLEBAR_BTN_HOVER_BG)))
+        })
+        .child("□");
+
+    let close_btn = div()
+        .id("win-close")
+        .window_control_area(WindowControlArea::Close)
+        .w(px(45.0))
+        .h_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_color(rgb(theme::INK_PRIMARY))
+        .text_size(px(14.0))
+        .when(window_hovered, |el| {
+            el.hover(|s| {
+                s.bg(rgb(theme::TITLEBAR_CLOSE_HOVER_BG))
+                    .text_color(rgb(theme::TITLEBAR_CLOSE_HOVER_FG))
+            })
+        })
+        .child("×");
+
+    div()
+        .id("window-titlebar")
+        .flex()
+        .flex_row()
+        .items_center()
+        .w_full()
+        .h(px(theme::TITLEBAR_HEIGHT))
+        .flex_shrink_0()
+        .bg(rgb(theme::TITLEBAR_BG))
+        .border_b_1()
+        .border_color(rgb(theme::WINDOW_BORDER))
+        .child(
+            div()
+                .id("window-titlebar-drag")
+                .window_control_area(WindowControlArea::Drag)
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .flex_row()
+                .items_center()
+                .h_full()
+                .child(
+                    div()
+                        .w(px(149.0))
+                        .flex_shrink_0()
+                        .pl(px(14.0))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .child(brand),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .font_family(theme::MONO_FONT)
+                        .text_size(px(10.0))
+                        .text_color(rgb(theme::INK_SECONDARY))
+                        .child("CAMPUS NETWORK TERMINAL"),
+                )
+                .child(div().w(px(14.0)).flex_shrink_0()),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .flex_shrink_0()
+                .h_full()
+                .child(min_btn)
+                .child(max_btn)
+                .child(close_btn),
+        )
+}
+
 impl MainView {
     pub fn new(state: Entity<AppState>, cx: &mut Context<Self>) -> Self {
         cx.observe(&state, |_, _, cx| cx.notify()).detach();
@@ -876,21 +983,7 @@ impl MainView {
         }
     }
 
-    fn render_titlebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut bar = div()
-            .id("window-titlebar")
-            .window_control_area(WindowControlArea::Drag)
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .w_full()
-            .h(px(theme::TITLEBAR_HEIGHT))
-            .flex_shrink_0()
-            .bg(rgb(theme::TITLEBAR_BG))
-            .border_b_1()
-            .border_color(rgb(theme::WINDOW_BORDER));
-
+    fn render_titlebar(&self, window: &Window) -> impl IntoElement {
         let brand = div()
             .flex()
             .flex_row()
@@ -923,7 +1016,20 @@ impl MainView {
 
         #[cfg(target_os = "macos")]
         {
-            bar = bar
+            let _ = window;
+            div()
+                .id("window-titlebar")
+                .window_control_area(WindowControlArea::Drag)
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .w_full()
+                .h(px(theme::TITLEBAR_HEIGHT))
+                .flex_shrink_0()
+                .bg(rgb(theme::TITLEBAR_BG))
+                .border_b_1()
+                .border_color(rgb(theme::WINDOW_BORDER))
                 .child(
                     div()
                         .flex()
@@ -940,84 +1046,13 @@ impl MainView {
                         .text_color(rgb(theme::INK_SECONDARY))
                         .child("CAMPUS NETWORK TERMINAL"),
                 )
-                .child(div().flex_1());
+                .child(div().flex_1())
         }
 
         #[cfg(not(target_os = "macos"))]
         {
-            let _ = cx;
-            bar = bar
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .pl(px(14.0))
-                        .child(brand),
-                )
-                .child(
-                    div()
-                        .font_family(theme::MONO_FONT)
-                        .text_size(px(10.0))
-                        .text_color(rgb(theme::INK_SECONDARY))
-                        .child("CAMPUS NETWORK TERMINAL"),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .h_full()
-                        .child(
-                            div()
-                                .id("win-min")
-                                .window_control_area(WindowControlArea::Min)
-                                .w(px(45.0))
-                                .h_full()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .cursor_pointer()
-                                .text_color(rgb(theme::INK_PRIMARY))
-                                .text_size(px(13.0))
-                                .on_click(|_, window, _| window.minimize_window())
-                                .child("—"),
-                        )
-                        .child(
-                            div()
-                                .id("win-max")
-                                .window_control_area(WindowControlArea::Max)
-                                .w(px(45.0))
-                                .h_full()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .cursor_pointer()
-                                .text_color(rgb(theme::INK_PRIMARY))
-                                .text_size(px(12.0))
-                                .on_click(|_, window, _| window.zoom_window())
-                                .child("□"),
-                        )
-                        .child(
-                            div()
-                                .id("win-close")
-                                .window_control_area(WindowControlArea::Close)
-                                .w(px(45.0))
-                                .h_full()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .cursor_pointer()
-                                .text_color(rgb(theme::INK_PRIMARY))
-                                .text_size(px(14.0))
-                                .on_click(|_, window, _| window.remove_window())
-                                .child("×"),
-                        ),
-                );
+            render_windows_titlebar_row(brand, window.is_window_hovered())
         }
-
-        let _ = cx;
-        bar
     }
 
     fn render_brand_pane(
@@ -2390,7 +2425,7 @@ impl Render for MainView {
             .bg(rgb(theme::PAPER_BG))
             .border_1()
             .border_color(rgb(theme::WINDOW_BORDER))
-            .child(self.render_titlebar(cx))
+            .child(self.render_titlebar(window))
             .child(
                 div()
                     .flex()
