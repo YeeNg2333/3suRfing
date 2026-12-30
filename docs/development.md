@@ -60,8 +60,19 @@ pwsh -File scripts/package_msi.ps1 -Profile release
 
 ## CI 与 Release 发布
 
-- 工作流文件：[.github/workflows/release.yml](../.github/workflows/release.yml)
-- 触发条件：任意 PR、`workflow_dispatch`，以及推送 `v*` 标签。
-- 仓库使用 SHA-256 对象格式，CI 必须使用 `actions/checkout@v7`。
-- 推送 `v*` 标签时，CI **跳过** `cargo clippy` 与 `cargo test`（PR 检查已覆盖），仅执行格式检查与打包；因此发布前必须在本地跑完 [AGENTS.md](../AGENTS.md) 的验证门禁。
-- 推送 `v*` 标签后，CI 自动构建并上传 `3suRfing-macos-arm64.dmg`、`3suRfing-macos-arm64.zip`、`3suRfing-windows-x86_64.msi` 与 `3suRfing-windows-x86_64.zip` 至对应 GitHub Release。
+- 仓库使用 SHA-256 对象格式，所有工作流均使用 `actions/checkout@v7`。
+- `Cargo.toml` 的 `[workspace.package] version` 是版本号唯一事实源；`scripts/bundle_macos.sh`（通过 `PlistBuddy` 写入 `CFBundleShortVersionString`）与 `scripts/package_msi.ps1` 均在打包时自动读取并注入，无需手改 `assets/Info.plist`。
+
+### 日常 CI（[.github/workflows/ci.yml](../.github/workflows/ci.yml)）
+
+- 触发条件：推送到 `main` 分支与任意 PR，自动忽略 `**.md` 与 `docs/**` 变更；按 `workflow` + `ref` 启用 `cancel-in-progress: true`。
+- 始终在 `macos-latest` 与 `windows-latest` 上并行执行 `cargo fmt --check`、`cargo clippy --workspace --all-targets -- -D warnings` 与 `cargo test --workspace`。
+- 当变更涉及 `scripts/**`、`assets/**` 或 `.github/workflows/**`（或新分支推送的 `before` 为全零 / 不存在）时，额外运行双平台发布打包冒烟检查（macOS `bundle_macos.sh` + `otool -L` + `codesign` + `package_dmg.sh`；Windows `dumpbin /dependents` + `package_msi.ps1`）。
+
+### Release 发布（[.github/workflows/release.yml](../.github/workflows/release.yml)）
+
+- 触发条件：推送 `v*` 标签或手动 `workflow_dispatch`；按 `ref` 串行且 `cancel-in-progress: false`。
+- `verify-version`：在 `v*` 标签触发时校验标签与 `Cargo.toml` `[workspace.package] version` 的 `X.Y.Z` 主版本前缀一致；标签含 `-` 时标记 `is_prerelease=true`。
+- `build-macos` / `build-windows`：完整执行 `fmt`、`clippy` 与 `test` 门禁，通过后构建发布包与依赖校验，并以 Actions Artifact 形式上传（`release-macos-arm64` / `release-windows-x86_64`）。
+- `publish`（仅推送 `refs/tags/v*` 触发，`permissions: contents: write`）：双平台全部成功后下载产物，生成不含 `dist/` 前缀的 `SHA256SUMS.txt`，原子性创建 **Draft** GitHub Release（开启 `generate_release_notes: true`，预发布标签自动设置 `prerelease: true`），包含 `3suRfing-macos-arm64.dmg`、`3suRfing-macos-arm64.zip`、`3suRfing-windows-x86_64.msi`、`3suRfing-windows-x86_64.zip` 与 `SHA256SUMS.txt`。
+- 手动 `workflow_dispatch` 仅构建并上传 Actions Artifacts，不会创建 GitHub Release。
