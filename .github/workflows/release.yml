@@ -4,14 +4,76 @@ on:
   push:
     tags:
       - 'v*'
-  pull_request:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
+  verify-version:
+    runs-on: ubuntu-latest
+    outputs:
+      is_prerelease: ${{ steps.check.outputs.is_prerelease }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Verify tag matches Cargo.toml workspace version
+        id: check
+        shell: bash
+        env:
+          REF: ${{ github.ref }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [[ "$REF" != refs/tags/v* ]]; then
+            echo "is_prerelease=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          WORKSPACE_VERSION="$(awk '
+            /^\[workspace\.package\][[:space:]]*$/ { in_section = 1; next }
+            /^\[/ { in_section = 0 }
+            in_section && /^[[:space:]]*version[[:space:]]*=/ {
+              sub(/^[^"]*"/, "")
+              sub(/".*$/, "")
+              gsub(/\r/, "")
+              print
+              exit
+            }
+          ' Cargo.toml)"
+
+          if [[ -z "$WORKSPACE_VERSION" || ! "$WORKSPACE_VERSION" =~ ^([0-9]+\.[0-9]+\.[0-9]+)($|[-+]) ]]; then
+            echo "ERROR: Invalid or missing [workspace.package] version in Cargo.toml: '${WORKSPACE_VERSION}'" >&2
+            exit 1
+          fi
+          WORKSPACE_PREFIX="${BASH_REMATCH[1]}"
+
+          TAG_VERSION="${REF_NAME#v}"
+          if [[ ! "$TAG_VERSION" =~ ^([0-9]+\.[0-9]+\.[0-9]+)(-.+)?$ ]]; then
+            echo "ERROR: Tag '${REF_NAME}' does not match vX.Y.Z or vX.Y.Z-prerelease" >&2
+            exit 1
+          fi
+          TAG_PREFIX="${BASH_REMATCH[1]}"
+
+          if [[ "$TAG_PREFIX" != "$WORKSPACE_PREFIX" ]]; then
+            echo "ERROR: Tag version prefix '${TAG_PREFIX}' (${REF_NAME}) does not match Cargo.toml workspace version prefix '${WORKSPACE_PREFIX}' (${WORKSPACE_VERSION})" >&2
+            exit 1
+          fi
+
+          if [[ "$TAG_VERSION" == *-* ]]; then
+            echo "is_prerelease=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "is_prerelease=false" >> "$GITHUB_OUTPUT"
+          fi
+
   build-macos:
+    needs: [verify-version]
     runs-on: macos-latest
 
     env:
@@ -34,11 +96,9 @@ jobs:
         run: cargo fmt --check
 
       - name: Run Clippy
-        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
         run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Run tests
-        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
         run: cargo test --workspace
 
       - name: Build release binary
@@ -51,8 +111,10 @@ jobs:
         run: |
           BIN="target/release/3suRfing.app/Contents/MacOS/3suRfing"
           otool -L "$BIN"
-          if otool -L "$BIN" | grep -E '(/opt/homebrew|/usr/local)'; then
-            echo "ERROR: Unexpected third-party dylib dependency detected" >&2
+          UNEXPECTED="$(otool -L "$BIN" | tail -n +2 | awk '{print $1}' | grep -Ev '^(/System/Library/Frameworks/|/usr/lib/)' || true)"
+          if [[ -n "$UNEXPECTED" ]]; then
+            echo "ERROR: Unexpected third-party dylib dependency detected:" >&2
+            echo "$UNEXPECTED" >&2
             exit 1
           fi
           codesign --verify --deep --strict "target/release/3suRfing.app"
@@ -70,15 +132,17 @@ jobs:
             "3suRfing-macos-arm64.zip"
           ls -lh "3suRfing-macos-arm64.zip"
 
-      - name: Upload GitHub Release asset
-        if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v2
+      - name: Upload macOS release artifacts
+        uses: actions/upload-artifact@v4
         with:
-          files: |
+          name: release-macos-arm64
+          path: |
             3suRfing-macos-arm64.dmg
             3suRfing-macos-arm64.zip
+          if-no-files-found: error
 
   build-windows:
+    needs: [verify-version]
     runs-on: windows-latest
 
     env:
@@ -101,11 +165,9 @@ jobs:
         run: cargo fmt --check
 
       - name: Run Clippy
-        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
         run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Run tests
-        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
         run: cargo test --workspace
 
       - name: Build release binary
@@ -155,10 +217,58 @@ jobs:
           Compress-Archive -Path "target/release/3suRfing.exe" -DestinationPath $zip -Force
           Get-Item $zip | Format-List FullName, Length
 
-      - name: Upload GitHub Release asset
-        if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v2
+      - name: Upload Windows release artifacts
+        uses: actions/upload-artifact@v4
         with:
-          files: |
+          name: release-windows-x86_64
+          path: |
             3suRfing-windows-x86_64.msi
             3suRfing-windows-x86_64.zip
+          if-no-files-found: error
+
+  publish:
+    needs: [verify-version, build-macos, build-windows]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist
+          files=(
+            "3suRfing-macos-arm64.dmg"
+            "3suRfing-macos-arm64.zip"
+            "3suRfing-windows-x86_64.msi"
+            "3suRfing-windows-x86_64.zip"
+          )
+          for f in "${files[@]}"; do
+            if [[ ! -f "$f" ]]; then
+              echo "ERROR: Missing release asset: $f" >&2
+              exit 1
+            fi
+          done
+          sha256sum "${files[@]}" > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Publish Draft GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          prerelease: ${{ needs.verify-version.outputs.is_prerelease == 'true' }}
+          generate_release_notes: true
+          files: |
+            dist/3suRfing-macos-arm64.dmg
+            dist/3suRfing-macos-arm64.zip
+            dist/3suRfing-windows-x86_64.msi
+            dist/3suRfing-windows-x86_64.zip
+            dist/SHA256SUMS.txt

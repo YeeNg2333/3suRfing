@@ -19,7 +19,7 @@
 
 ## Verification gate
 
-Run before finishing code changes. CI skips steps 2 and 3 on `v*` tag pushes, so this local gate is the only gate a release gets:
+Run locally before finishing code changes, pushing, or tagging a release. `.github/workflows/ci.yml` enforces all three steps on `main` pushes and PRs, and `.github/workflows/release.yml` enforces them on `v*` tag pushes and manual dispatches:
 
 1. `cargo fmt --check`
 2. `cargo clippy --workspace --all-targets -- -D warnings`
