@@ -14,6 +14,7 @@ Yish1 [绳网认证](https://github.com/Yish1/InterKnot_Auth) GUI布局
 BadGhost520 [ESurfingClient C语言实现](https://github.com/BadGhost520/ESurfingClient-CVersion) 学生端登录核心代码
 
 ## 功能
+<img width="400" height="279" alt="录屏2026-12-30 11 54 42" src="https://github.com/user-attachments/assets/ab4603ad-4d23-4cef-b3d3-165f874ed77d" />
 
 - **双模式认证**：学生端 CCTP XML 协议（macOS 通道 `chn = 5`）与教师端 Web Portal AJAX 协议（账号以 `t` 开头自动切换，或手动选择）。
 - **离线验证码识别**：通过 `tract-onnx` 内嵌 `ddddocr` 模型（`common_old.onnx`），无需联网识别服务。
