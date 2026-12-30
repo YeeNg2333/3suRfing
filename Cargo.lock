@@ -174,7 +174,7 @@ checksum = "fb5dfbc6d8d2675589ccbe4d0fd61df2419075625f8c1a62325e718e2b0049f9"
 
 [[package]]
 name = "app"
-version = "0.1.0"
+version = "0.2.1"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -837,7 +837,7 @@ dependencies = [
 
 [[package]]
 name = "core-auth"
-version = "0.1.0"
+version = "0.2.1"
 dependencies = [
  "hex",
  "md-5 0.10.6",
@@ -3743,7 +3743,7 @@ dependencies = [
 
 [[package]]
 name = "ocr"
-version = "0.1.0"
+version = "0.2.1"
 dependencies = [
  "image",
  "serde_json",
