@@ -7,10 +7,12 @@ use std::time::{Duration, Instant};
 
 use core_auth::teacher::AuthMode;
 use core_auth::watchdog::SessionState;
+#[cfg(not(target_os = "linux"))]
+use gpui::WindowControlArea;
 use gpui::{
     App, Bounds, Context, Entity, FocusHandle, Focusable, FontWeight, KeyDownEvent, Pixels, Render,
-    ScrollHandle, SharedString, TitlebarOptions, Window, WindowBounds, WindowControlArea,
-    WindowOptions, div, img, point, prelude::*, px, rgb, size, svg,
+    ScrollHandle, SharedString, TitlebarOptions, Window, WindowBounds, WindowOptions, div, img,
+    point, prelude::*, px, rgb, size, svg,
 };
 use tokio::sync::mpsc;
 use tray_icon::menu::MenuEvent;
@@ -419,7 +421,7 @@ impl AppState {
                 }
 
                 while let Ok(ev) = TrayIconEvent::receiver().try_recv() {
-                    if cfg!(target_os = "windows")
+                    if cfg!(any(target_os = "windows", target_os = "linux"))
                         && matches!(
                             ev,
                             TrayIconEvent::Click {
@@ -711,6 +713,9 @@ pub fn open_or_focus_main_window(state: &Entity<AppState>, cx: &mut App) {
                 appears_transparent: true,
                 traffic_light_position: Some(point(px(14.0), px(14.0))),
             }),
+            app_id: Some("3suRfing".to_string()),
+            #[cfg(target_os = "linux")]
+            window_decorations: Some(gpui::WindowDecorations::Client),
             ..Default::default()
         },
         move |_, cx| cx.new(|cx| MainView::new(state_for_view, cx)),
@@ -754,7 +759,7 @@ impl Focusable for MainView {
     }
 }
 
-#[cfg_attr(target_os = "macos", allow(dead_code))]
+#[cfg(target_os = "windows")]
 fn render_windows_titlebar_row(brand: impl IntoElement, window_hovered: bool) -> impl IntoElement {
     let min_btn = div()
         .id("win-min")
@@ -859,6 +864,142 @@ fn render_windows_titlebar_row(brand: impl IntoElement, window_hovered: bool) ->
                 .child(max_btn)
                 .child(close_btn),
         )
+}
+
+#[cfg(target_os = "linux")]
+fn render_linux_titlebar_row(brand: impl IntoElement, window: &Window) -> impl IntoElement {
+    let is_csd = matches!(
+        window.window_decorations(),
+        gpui::Decorations::Client { .. }
+    );
+    let controls = window.window_controls();
+    let window_hovered = window.is_window_hovered();
+
+    let mut right_controls = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .flex_shrink_0()
+        .h_full();
+
+    if is_csd {
+        if controls.minimize {
+            right_controls = right_controls.child(
+                div()
+                    .id("linux-min")
+                    .w(px(45.0))
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_color(rgb(theme::INK_PRIMARY))
+                    .text_size(px(13.0))
+                    .when(window_hovered, |el| {
+                        el.hover(|s| s.bg(rgb(theme::TITLEBAR_BTN_HOVER_BG)))
+                    })
+                    .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
+                        window.minimize_window();
+                    })
+                    .child("—"),
+            );
+        }
+        if controls.maximize {
+            right_controls = right_controls.child(
+                div()
+                    .id("linux-max")
+                    .w(px(45.0))
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_color(rgb(theme::INK_PRIMARY))
+                    .text_size(px(12.0))
+                    .when(window_hovered, |el| {
+                        el.hover(|s| s.bg(rgb(theme::TITLEBAR_BTN_HOVER_BG)))
+                    })
+                    .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
+                        window.zoom_window();
+                    })
+                    .child("□"),
+            );
+        }
+        right_controls = right_controls.child(
+            div()
+                .id("linux-close")
+                .w(px(45.0))
+                .h_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(rgb(theme::INK_PRIMARY))
+                .text_size(px(14.0))
+                .when(window_hovered, |el| {
+                    el.hover(|s| {
+                        s.bg(rgb(theme::TITLEBAR_CLOSE_HOVER_BG))
+                            .text_color(rgb(theme::TITLEBAR_CLOSE_HOVER_FG))
+                    })
+                })
+                .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
+                    window.remove_window();
+                })
+                .child("×"),
+        );
+    }
+
+    div()
+        .id("window-titlebar")
+        .flex()
+        .flex_row()
+        .items_center()
+        .w_full()
+        .h(px(theme::TITLEBAR_HEIGHT))
+        .flex_shrink_0()
+        .bg(rgb(theme::TITLEBAR_BG))
+        .border_b_1()
+        .border_color(rgb(theme::WINDOW_BORDER))
+        .child(
+            div()
+                .id("window-titlebar-drag")
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .flex_row()
+                .items_center()
+                .h_full()
+                .on_mouse_down(gpui::MouseButton::Left, move |ev, window, _| {
+                    if ev.click_count == 2 && controls.maximize {
+                        window.zoom_window();
+                    } else {
+                        window.start_window_move();
+                    }
+                })
+                .on_mouse_down(gpui::MouseButton::Right, |ev, window, _| {
+                    window.show_window_menu(ev.position);
+                })
+                .child(
+                    div()
+                        .w(px(149.0))
+                        .flex_shrink_0()
+                        .pl(px(14.0))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .child(brand),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .font_family(theme::MONO_FONT)
+                        .text_size(px(10.0))
+                        .text_color(rgb(theme::INK_SECONDARY))
+                        .child("CAMPUS NETWORK TERMINAL"),
+                )
+                .child(div().w(px(14.0)).flex_shrink_0()),
+        )
+        .child(right_controls)
 }
 
 impl MainView {
@@ -1049,9 +1190,14 @@ impl MainView {
                 .child(div().flex_1())
         }
 
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "windows")]
         {
             render_windows_titlebar_row(brand, window.is_window_hovered())
+        }
+
+        #[cfg(target_os = "linux")]
+        {
+            render_linux_titlebar_row(brand, window)
         }
     }
 

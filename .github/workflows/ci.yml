@@ -62,7 +62,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest]
+        os: [macos-latest, windows-latest, ubuntu-22.04]
 
     env:
       CARGO_PROFILE_DEV_DEBUG: '0'
@@ -71,6 +71,25 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libfontconfig1-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libxcb1-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libxcb-render0-dev \
+            libxcb-randr0-dev \
+            libxcb-xkb-dev \
+            libx11-xcb-dev \
+            libvulkan-dev \
+            libasound2-dev
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -182,3 +201,80 @@ jobs:
         run: |
           pwsh -NoProfile -File scripts/package_msi.ps1 -Profile release -OutputMsi 3suRfing-windows-x86_64.msi
           Get-Item "3suRfing-windows-x86_64.msi" | Format-List FullName, Length
+
+  package-linux:
+    needs: [detect-changes, check]
+    if: needs.detect-changes.outputs.packaging == 'true'
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libfontconfig1-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libxcb1-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libxcb-render0-dev \
+            libxcb-randr0-dev \
+            libxcb-xkb-dev \
+            libx11-xcb-dev \
+            libvulkan-dev \
+            libasound2-dev
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build release binary
+        run: cargo build -p app --release
+
+      - name: Verify no forbidden third-party shared libraries
+        run: |
+          BIN="target/release/3suRfing"
+          ldd "$BIN"
+          FORBIDDEN='libonnxruntime|libssl|libcrypto|libgtk|libappindicator|libayatana|libwebkit|libQt'
+          if ldd "$BIN" | grep -Eq "$FORBIDDEN"; then
+            echo "ERROR: Unexpected third-party shared library dependency detected:" >&2
+            ldd "$BIN" | grep -E "$FORBIDDEN" >&2
+            exit 1
+          fi
+          ls -lh "$BIN"
+
+      - name: Install appimagetool
+        run: |
+          curl -fsSL -o /tmp/appimagetool-x86_64.AppImage \
+            "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
+          chmod +x /tmp/appimagetool-x86_64.AppImage
+
+      - name: Package Linux AppImage and deb
+        run: |
+          APPIMAGETOOL=/tmp/appimagetool-x86_64.AppImage bash scripts/package_linux.sh release .
+          ls -lh "3suRfing-linux-x86_64.AppImage" "3suRfing-linux-x86_64.deb"
+          file "3suRfing-linux-x86_64.AppImage"
+
+          VERIFY_DIR="$(mktemp -d)"
+          trap 'rm -rf "$VERIFY_DIR"' EXIT
+          cp "3suRfing-linux-x86_64.AppImage" "$VERIFY_DIR/"
+          (
+            cd "$VERIFY_DIR"
+            ./3suRfing-linux-x86_64.AppImage --appimage-extract >/dev/null
+            test -x squashfs-root/AppRun
+            test -x squashfs-root/usr/bin/3suRfing
+            test -f squashfs-root/usr/lib/libxkbcommon.so.0
+            test -f squashfs-root/usr/lib/libxkbcommon-x11.so.0
+            test -f squashfs-root/usr/lib/libxcb-xkb.so.1
+            ls -lh squashfs-root/usr/lib/
+          )
+
+          dpkg-deb -I "3suRfing-linux-x86_64.deb"
+          dpkg-deb -c "3suRfing-linux-x86_64.deb"

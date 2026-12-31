@@ -43,12 +43,35 @@ pwsh -File scripts/package_msi.ps1 -Profile release
 - 便携单文件位于 `target/release/3suRfing.exe`，通过 `assets/windows/app.rc` 与 `crates/app/build.rs`（`embed-resource`）内嵌 `assets/yeeng.ico`。GitHub Actions `windows-latest` 构建时通过 `dumpbin /dependents` 校验零第三方运行时 DLL，禁止链接 `onnxruntime`、`libssl`/`libcrypto`、`wintun`、`msvcp`、`qt`、`webview2loader`。
 - 安装包位于 `target/release/3suRfing-windows-x86_64.msi`，由 WiX v5（`assets/windows/installer.wxs`）构建为免 UAC 的 `perUser` 安装程序。该安装包将程序写入 `%LOCALAPPDATA%\Programs\3suRfing`，创建开始菜单与桌面快捷方式，并在卸载时清理 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 下的开机自启项。
 
+### Linux x86_64
+
+构建依赖（Debian/Ubuntu 22.04+）：
+
+```bash
+sudo apt-get install -y --no-install-recommends \
+  pkg-config libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-dev \
+  libxcb1-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-render0-dev \
+  libxcb-randr0-dev libxcb-xkb-dev libx11-xcb-dev libvulkan-dev libasound2-dev
+```
+
+```bash
+cargo build -p app --release
+ldd target/release/3suRfing
+bash scripts/package_linux.sh release
+```
+
+- 支持 Wayland 与 X11（`gpui_platform` 开启 `wayland`、`x11`），系统托盘使用纯 Rust `ksni`（D-Bus StatusNotifierItem）后端。托盘初始化成功时关闭窗口最小化到托盘保持看门狗在线；失败时自动退化为关闭窗口即下线退出。原生 GNOME 桌面需安装 AppIndicator/StatusNotifier 扩展以显示托盘图标。
+- 便携包位于 `target/release/3suRfing-linux-x86_64.AppImage`（通过 `appimagetool` 构建，仅内嵌 `libxkbcommon.so.0`、`libxkbcommon-x11.so.0`、`libxcb-xkb.so.1` 三个小库；开机自启优先读取 `APPIMAGE` 环境变量），安装包位于 `target/release/3suRfing-linux-x86_64.deb`（由系统 `dpkg-deb` 构建）。
+- 本地打包 AppImage 时确保 `appimagetool` 在 `PATH` 中，或通过 `APPIMAGETOOL=/path/to/appimagetool-x86_64.AppImage bash scripts/package_linux.sh release` 指定。
+- GitHub Actions `ubuntu-22.04` 构建时通过 `ldd` 校验禁止链接 `libonnxruntime`、`libssl`/`libcrypto`、`libgtk`、`libappindicator`、`libayatana`、`libwebkit`、`libQt`。
+
 ## 调试与日志收集
 
 - 界面「运行日志」栏右上角点击「复制日志」，可复制内存中全部运行日志（上限 1000 行）。
 - 磁盘日志自动写入配置目录下的 `3surfing.log`（格式 `[YYYY-MM-DD HH:MM:SS] <消息>`，超过 1 MiB 自动轮转为 `3surfing.log.old`）：
   - macOS：`~/Library/Application Support/3suRfing/3surfing.log`
   - Windows：`%LOCALAPPDATA%\3suRfing\3surfing.log`
+  - Linux：`~/.config/3suRfing/3surfing.log`
 - 排查门户探测与登录失败时重点关注以下日志前缀：
   - `[诊断] 本机出口 IP（→门户 125.88.59.131）...`：核对是否与当前校园网 IP 一致。
   - `[诊断] DNS <host> -> [...]`：若出现 `198.18.0.0/15`，通常是 Clash/代理/TUN 的 fake-ip。
@@ -66,13 +89,13 @@ pwsh -File scripts/package_msi.ps1 -Profile release
 ### 日常 CI（[.github/workflows/ci.yml](../.github/workflows/ci.yml)）
 
 - 触发条件：推送到 `main` 分支与任意 PR，自动忽略 `**.md` 与 `docs/**` 变更；按 `workflow` + `ref` 启用 `cancel-in-progress: true`。
-- 始终在 `macos-latest` 与 `windows-latest` 上并行执行 `cargo fmt --check`、`cargo clippy --workspace --all-targets -- -D warnings` 与 `cargo test --workspace`。
-- 当变更涉及 `scripts/**`、`assets/**` 或 `.github/workflows/**`（或新分支推送的 `before` 为全零 / 不存在）时，额外运行双平台发布打包冒烟检查（macOS `bundle_macos.sh` + `otool -L` + `codesign` + `package_dmg.sh`；Windows `dumpbin /dependents` + `package_msi.ps1`）。
+- 始终在 `macos-latest`、`windows-latest` 与 `ubuntu-22.04` 上并行执行 `cargo fmt --check`、`cargo clippy --workspace --all-targets -- -D warnings` 与 `cargo test --workspace`。
+- 当变更涉及 `scripts/**`、`assets/**` 或 `.github/workflows/**`（或新分支推送的 `before` 为全零 / 不存在）时，额外运行三平台发布打包冒烟检查（macOS `bundle_macos.sh` + `otool -L` + `codesign` + `package_dmg.sh`；Windows `dumpbin /dependents` + `package_msi.ps1`；Linux `ldd` + `package_linux.sh`）。
 
 ### Release 发布（[.github/workflows/release.yml](../.github/workflows/release.yml)）
 
 - 触发条件：推送 `v*` 标签或手动 `workflow_dispatch`；按 `ref` 串行且 `cancel-in-progress: false`。
 - `verify-version`：在 `v*` 标签触发时校验标签与 `Cargo.toml` `[workspace.package] version` 的 `X.Y.Z` 主版本前缀一致；标签含 `-` 时标记 `is_prerelease=true`。
-- `build-macos` / `build-windows`：完整执行 `fmt`、`clippy` 与 `test` 门禁，通过后构建发布包与依赖校验，并以 Actions Artifact 形式上传（`release-macos-arm64` / `release-windows-x86_64`）。
-- `publish`（仅推送 `refs/tags/v*` 触发，`permissions: contents: write`）：双平台全部成功后下载产物，生成不含 `dist/` 前缀的 `SHA256SUMS.txt`，原子性创建 **Draft** GitHub Release（开启 `generate_release_notes: true`，预发布标签自动设置 `prerelease: true`），包含 `3suRfing-macos-arm64.dmg`、`3suRfing-macos-arm64.zip`、`3suRfing-windows-x86_64.msi`、`3suRfing-windows-x86_64.zip` 与 `SHA256SUMS.txt`。
+- `build-macos` / `build-windows` / `build-linux`：完整执行 `fmt`、`clippy` 与 `test` 门禁，通过后构建发布包与依赖校验，并以 Actions Artifact 形式上传（`release-macos-arm64` / `release-windows-x86_64` / `release-linux-x86_64`）。
+- `publish`（仅推送 `refs/tags/v*` 触发，`permissions: contents: write`）：三平台全部成功后下载产物，生成不含 `dist/` 前缀的 `SHA256SUMS.txt`，原子性创建 **Draft** GitHub Release（开启 `generate_release_notes: true`，预发布标签自动设置 `prerelease: true`），包含 `3suRfing-macos-arm64.dmg`、`3suRfing-macos-arm64.zip`、`3suRfing-windows-x86_64.msi`、`3suRfing-windows-x86_64.zip`、`3suRfing-linux-x86_64.AppImage`、`3suRfing-linux-x86_64.deb` 与 `SHA256SUMS.txt`。
 - 手动 `workflow_dispatch` 仅构建并上传 Actions Artifacts，不会创建 GitHub Release。

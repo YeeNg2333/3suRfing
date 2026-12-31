@@ -19,7 +19,8 @@ crates/
     └── platform/
         ├── mod.rs     # 跨平台配置读写、SHA-256 加盐 + AES-256-GCM 加密、3surfing.log 轮转
         ├── macos.rs   # IOKit/CoreFoundation 读取 IOPlatformUUID、LaunchAgents plist 自启
-        └── windows.rs # windows-registry 读取 MachineGuid、HKCU Run 注册表自启
+        ├── windows.rs # windows-registry 读取 MachineGuid、HKCU Run 注册表自启
+        └── linux.rs   # 读取 /etc/machine-id（回退 dbus machine-id）、XDG autostart .desktop 自启
 ```
 
 ## 运行时数据流
@@ -38,7 +39,7 @@ crates/
 
 ## 平台边界与持久化
 
-- `platform::default_config_path()` 返回系统本地应用数据目录下的 `3suRfing/config.json`。
+- `platform::default_config_path()` 返回系统本地应用数据目录下的 `3suRfing/config.json`（Linux 统一使用 `dirs::config_dir()`，即 `~/.config/3suRfing/config.json`）。
 - `platform::default_log_path()` 返回同目录下的 `3surfing.log`；写入超过 1 MiB 时轮转为 `3surfing.log.old`（先删除旧文件以兼容 Windows `rename` 语义）。
 - `logout_state.json` 在学生端登录成功后原子写入，正常下线或下次启动自动补发后清除。
 - 密码加密密钥由硬件 UUID（去 `-`）拼接固定盐做 SHA-256 派生，使用 `aes-gcm`（12 字节随机 nonce）加密存储。

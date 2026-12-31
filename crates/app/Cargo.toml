@@ -33,5 +33,9 @@ gpui_platform = { version = "0.3.0", features = ["font-kit", "runtime_shaders"] 
 gpui_platform = "0.3.0"
 windows-registry = "0.6"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+gpui_platform = { version = "0.3.0", features = ["wayland", "x11"] }
+tray-icon = { version = "0.29.0", default-features = false, features = ["ksni"] }
+
 [build-dependencies]
 embed-resource = "3"

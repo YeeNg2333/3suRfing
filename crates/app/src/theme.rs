@@ -2,8 +2,11 @@
 
 pub const WINDOW_BORDER: u32 = 0x74766b;
 pub const TITLEBAR_BG: u32 = 0xf6f5ed;
+#[cfg(not(target_os = "macos"))]
 pub const TITLEBAR_BTN_HOVER_BG: u32 = 0xe1e0d5;
+#[cfg(not(target_os = "macos"))]
 pub const TITLEBAR_CLOSE_HOVER_BG: u32 = 0xd9383a;
+#[cfg(not(target_os = "macos"))]
 pub const TITLEBAR_CLOSE_HOVER_FG: u32 = 0xf6f5ed;
 
 pub const BRAND_BG: u32 = 0x1c1e1a;
@@ -41,5 +44,7 @@ pub const CARD_INNER_PX: f32 = 14.0;
 
 #[cfg(target_os = "macos")]
 pub const MONO_FONT: &str = "Menlo";
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
+pub const MONO_FONT: &str = "monospace";
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub const MONO_FONT: &str = "Consolas";

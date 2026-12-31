@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=3suRfing
+Comment=China Telecom Campus Network Client
+Exec=3suRfing
+Icon=3suRfing
+Terminal=false
+Categories=Network;Utility;
+StartupWMClass=3suRfing

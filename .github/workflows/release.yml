@@ -226,8 +226,90 @@ jobs:
             3suRfing-windows-x86_64.zip
           if-no-files-found: error
 
+  build-linux:
+    needs: [verify-version]
+    runs-on: ubuntu-22.04
+
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libfontconfig1-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libxcb1-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libxcb-render0-dev \
+            libxcb-randr0-dev \
+            libxcb-xkb-dev \
+            libx11-xcb-dev \
+            libvulkan-dev \
+            libasound2-dev
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        run: cargo fmt --check
+
+      - name: Run Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run tests
+        run: cargo test --workspace
+
+      - name: Build release binary
+        run: cargo build -p app --release
+
+      - name: Verify no forbidden third-party shared libraries
+        run: |
+          BIN="target/release/3suRfing"
+          ldd "$BIN"
+          FORBIDDEN='libonnxruntime|libssl|libcrypto|libgtk|libappindicator|libayatana|libwebkit|libQt'
+          if ldd "$BIN" | grep -Eq "$FORBIDDEN"; then
+            echo "ERROR: Unexpected third-party shared library dependency detected:" >&2
+            ldd "$BIN" | grep -E "$FORBIDDEN" >&2
+            exit 1
+          fi
+          ls -lh "$BIN"
+
+      - name: Install appimagetool
+        run: |
+          curl -fsSL -o /tmp/appimagetool-x86_64.AppImage \
+            "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
+          chmod +x /tmp/appimagetool-x86_64.AppImage
+
+      - name: Package Linux AppImage and deb
+        run: |
+          APPIMAGETOOL=/tmp/appimagetool-x86_64.AppImage bash scripts/package_linux.sh release .
+          ls -lh "3suRfing-linux-x86_64.AppImage" "3suRfing-linux-x86_64.deb"
+
+      - name: Upload Linux release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux-x86_64
+          path: |
+            3suRfing-linux-x86_64.AppImage
+            3suRfing-linux-x86_64.deb
+          if-no-files-found: error
+
   publish:
-    needs: [verify-version, build-macos, build-windows]
+    needs: [verify-version, build-macos, build-windows, build-linux]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
@@ -250,6 +332,8 @@ jobs:
             "3suRfing-macos-arm64.zip"
             "3suRfing-windows-x86_64.msi"
             "3suRfing-windows-x86_64.zip"
+            "3suRfing-linux-x86_64.AppImage"
+            "3suRfing-linux-x86_64.deb"
           )
           for f in "${files[@]}"; do
             if [[ ! -f "$f" ]]; then
@@ -271,4 +355,6 @@ jobs:
             dist/3suRfing-macos-arm64.zip
             dist/3suRfing-windows-x86_64.msi
             dist/3suRfing-windows-x86_64.zip
+            dist/3suRfing-linux-x86_64.AppImage
+            dist/3suRfing-linux-x86_64.deb
             dist/SHA256SUMS.txt
