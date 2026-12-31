@@ -7,10 +7,12 @@ use std::time::{Duration, Instant};
 
 use core_auth::teacher::AuthMode;
 use core_auth::watchdog::SessionState;
+#[cfg(not(target_os = "linux"))]
+use gpui::WindowControlArea;
 use gpui::{
     App, Bounds, Context, Entity, FocusHandle, Focusable, FontWeight, KeyDownEvent, Pixels, Render,
-    ScrollHandle, SharedString, TitlebarOptions, Window, WindowBounds, WindowControlArea,
-    WindowOptions, div, img, point, prelude::*, px, rgb, size, svg,
+    ScrollHandle, SharedString, TitlebarOptions, Window, WindowBounds, WindowOptions, div, img,
+    point, prelude::*, px, rgb, size, svg,
 };
 use tokio::sync::mpsc;
 use tray_icon::menu::MenuEvent;
