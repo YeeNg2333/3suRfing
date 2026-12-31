@@ -388,6 +388,27 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn autostart_prefers_appimage_env_when_present() {
+        let fallback = Path::new("/tmp/.mount_3suRfing/usr/bin/3suRfing");
+        let appimage = std::ffi::OsStr::new("/home/user/Applications/3suRfing.AppImage");
+        let empty = std::ffi::OsStr::new("");
+
+        assert_eq!(
+            linux::resolve_autostart_executable_from(fallback, Some(appimage)),
+            PathBuf::from(appimage)
+        );
+        assert_eq!(
+            linux::resolve_autostart_executable_from(fallback, Some(empty)),
+            fallback.to_path_buf()
+        );
+        assert_eq!(
+            linux::resolve_autostart_executable_from(fallback, None),
+            fallback.to_path_buf()
+        );
+    }
+
     #[test]
     fn log_append_and_rotation_works_in_temp_dir() {
         let dir = std::env::temp_dir().join(format!("3surfing_log_{}", std::process::id()));

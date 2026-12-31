@@ -7,6 +7,7 @@ OUT_DIR="${2:-${REPO_ROOT}/target/${PROFILE}}"
 BIN_PATH="${REPO_ROOT}/target/${PROFILE}/3suRfing"
 DESKTOP_SRC="${REPO_ROOT}/assets/linux/3suRfing.desktop"
 ICON_SRC="${REPO_ROOT}/assets/linux/3suRfing.png"
+APPIMAGETOOL="${APPIMAGETOOL:-appimagetool}"
 
 if [[ "${PROFILE}" != "debug" && "${PROFILE}" != "release" ]]; then
     echo "Usage: $0 [debug|release] [out_dir]" >&2
@@ -44,16 +45,42 @@ OUT_DIR_ABS="$(cd "${OUT_DIR}" && pwd)"
 STAGE_DIR="$(mktemp -d)"
 trap 'rm -rf "${STAGE_DIR}"' EXIT
 
-# Build portable tarball
-TAR_ROOT="${STAGE_DIR}/3suRfing-linux-x86_64"
-mkdir -p "${TAR_ROOT}"
-install -m 0755 "${BIN_PATH}" "${TAR_ROOT}/3suRfing"
-install -m 0644 "${DESKTOP_SRC}" "${TAR_ROOT}/3suRfing.desktop"
-install -m 0644 "${ICON_SRC}" "${TAR_ROOT}/3suRfing.png"
+# Build AppImage (bundling only xkbcommon/xkbcommon-x11/xcb-xkb)
+APPDIR="${STAGE_DIR}/AppDir"
+mkdir -p "${APPDIR}/usr/bin" "${APPDIR}/usr/lib"
+install -m 0755 "${BIN_PATH}" "${APPDIR}/usr/bin/3suRfing"
 
-TAR_PATH="${OUT_DIR_ABS}/3suRfing-linux-x86_64.tar.gz"
-tar -C "${STAGE_DIR}" -czf "${TAR_PATH}" "3suRfing-linux-x86_64"
-echo "Packaged: ${TAR_PATH}"
+LDD_OUTPUT="$(ldd "${BIN_PATH}")"
+for lib in libxkbcommon.so.0 libxkbcommon-x11.so.0 libxcb-xkb.so.1; do
+    lib_path="$(awk -v target="${lib}" '$1 == target && $2 == "=>" && $3 ~ /^\// { print $3; exit }' <<< "${LDD_OUTPUT}")"
+    if [[ -z "${lib_path}" || ! -f "${lib_path}" ]]; then
+        echo "ERROR: Required shared library '${lib}' not found in ldd output for ${BIN_PATH}" >&2
+        exit 1
+    fi
+    cp -L "${lib_path}" "${APPDIR}/usr/lib/${lib}"
+done
+
+install -m 0644 "${DESKTOP_SRC}" "${APPDIR}/3suRfing.desktop"
+install -m 0644 "${ICON_SRC}" "${APPDIR}/3suRfing.png"
+ln -s "3suRfing.png" "${APPDIR}/.DirIcon"
+
+cat > "${APPDIR}/AppRun" <<'EOF'
+#!/bin/sh
+set -eu
+HERE="$(dirname "$(readlink -f "$0")")"
+export LD_LIBRARY_PATH="${HERE}/usr/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+exec "${HERE}/usr/bin/3suRfing" "$@"
+EOF
+chmod 0755 "${APPDIR}/AppRun"
+
+APPIMAGE_PATH="${OUT_DIR_ABS}/3suRfing-linux-x86_64.AppImage"
+if [[ "${APPIMAGETOOL}" == *.AppImage ]]; then
+    ARCH=x86_64 "${APPIMAGETOOL}" --appimage-extract-and-run "${APPDIR}" "${APPIMAGE_PATH}"
+else
+    ARCH=x86_64 "${APPIMAGETOOL}" "${APPDIR}" "${APPIMAGE_PATH}"
+fi
+chmod +x "${APPIMAGE_PATH}"
+echo "Packaged: ${APPIMAGE_PATH}"
 
 # Build .deb package via dpkg-deb
 DEB_ROOT="${STAGE_DIR}/deb"
@@ -74,12 +101,12 @@ Architecture: amd64
 Section: net
 Priority: optional
 Maintainer: YeeNg <yeeng@users.noreply.github.com>
-Depends: libc6, libfontconfig1, libxkbcommon0, libxkbcommon-x11-0, libxcb1
-Recommends: libvulkan1
+Depends: libc6, libxkbcommon0, libxkbcommon-x11-0, libxcb1, libxcb-xkb1
+Recommends: libvulkan1, libfontconfig1
 Description: Pure-Rust China Telecom campus network (ESurfing) desktop client
 EOF
 
 DEB_PATH="${OUT_DIR_ABS}/3suRfing-linux-x86_64.deb"
 dpkg-deb --build --root-owner-group "${DEB_ROOT}" "${DEB_PATH}"
 echo "Packaged: ${DEB_PATH}"
-ls -lh "${TAR_PATH}" "${DEB_PATH}"
+ls -lh "${APPIMAGE_PATH}" "${DEB_PATH}"

@@ -250,9 +250,31 @@ jobs:
           fi
           ls -lh "$BIN"
 
-      - name: Package Linux tar.gz and deb
+      - name: Install appimagetool
         run: |
-          bash scripts/package_linux.sh release .
-          tar -tzf "3suRfing-linux-x86_64.tar.gz"
+          curl -fsSL -o /tmp/appimagetool-x86_64.AppImage \
+            "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
+          chmod +x /tmp/appimagetool-x86_64.AppImage
+
+      - name: Package Linux AppImage and deb
+        run: |
+          APPIMAGETOOL=/tmp/appimagetool-x86_64.AppImage bash scripts/package_linux.sh release .
+          ls -lh "3suRfing-linux-x86_64.AppImage" "3suRfing-linux-x86_64.deb"
+          file "3suRfing-linux-x86_64.AppImage"
+
+          VERIFY_DIR="$(mktemp -d)"
+          trap 'rm -rf "$VERIFY_DIR"' EXIT
+          cp "3suRfing-linux-x86_64.AppImage" "$VERIFY_DIR/"
+          (
+            cd "$VERIFY_DIR"
+            ./3suRfing-linux-x86_64.AppImage --appimage-extract >/dev/null
+            test -x squashfs-root/AppRun
+            test -x squashfs-root/usr/bin/3suRfing
+            test -f squashfs-root/usr/lib/libxkbcommon.so.0
+            test -f squashfs-root/usr/lib/libxkbcommon-x11.so.0
+            test -f squashfs-root/usr/lib/libxcb-xkb.so.1
+            ls -lh squashfs-root/usr/lib/
+          )
+
           dpkg-deb -I "3suRfing-linux-x86_64.deb"
           dpkg-deb -c "3suRfing-linux-x86_64.deb"

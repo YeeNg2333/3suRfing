@@ -115,10 +115,22 @@ pub fn disable_autostart_at(desktop_path: &Path) -> Result<(), PlatformError> {
     }
 }
 
+pub fn resolve_autostart_executable_from(
+    executable_path: &Path,
+    appimage_env: Option<&std::ffi::OsStr>,
+) -> PathBuf {
+    match appimage_env {
+        Some(val) if !val.is_empty() => PathBuf::from(val),
+        _ => executable_path.to_path_buf(),
+    }
+}
+
 pub fn set_autostart(enabled: bool, executable_path: &Path) -> Result<(), PlatformError> {
     let path = default_autostart_path();
     if enabled {
-        enable_autostart_at(&path, executable_path)
+        let appimage = std::env::var_os("APPIMAGE");
+        let effective = resolve_autostart_executable_from(executable_path, appimage.as_deref());
+        enable_autostart_at(&path, &effective)
     } else {
         disable_autostart_at(&path)
     }

@@ -288,17 +288,23 @@ jobs:
           fi
           ls -lh "$BIN"
 
-      - name: Package Linux tar.gz and deb
+      - name: Install appimagetool
         run: |
-          bash scripts/package_linux.sh release .
-          ls -lh "3suRfing-linux-x86_64.tar.gz" "3suRfing-linux-x86_64.deb"
+          curl -fsSL -o /tmp/appimagetool-x86_64.AppImage \
+            "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
+          chmod +x /tmp/appimagetool-x86_64.AppImage
+
+      - name: Package Linux AppImage and deb
+        run: |
+          APPIMAGETOOL=/tmp/appimagetool-x86_64.AppImage bash scripts/package_linux.sh release .
+          ls -lh "3suRfing-linux-x86_64.AppImage" "3suRfing-linux-x86_64.deb"
 
       - name: Upload Linux release artifacts
         uses: actions/upload-artifact@v4
         with:
           name: release-linux-x86_64
           path: |
-            3suRfing-linux-x86_64.tar.gz
+            3suRfing-linux-x86_64.AppImage
             3suRfing-linux-x86_64.deb
           if-no-files-found: error
 
@@ -326,7 +332,7 @@ jobs:
             "3suRfing-macos-arm64.zip"
             "3suRfing-windows-x86_64.msi"
             "3suRfing-windows-x86_64.zip"
-            "3suRfing-linux-x86_64.tar.gz"
+            "3suRfing-linux-x86_64.AppImage"
             "3suRfing-linux-x86_64.deb"
           )
           for f in "${files[@]}"; do
@@ -349,6 +355,6 @@ jobs:
             dist/3suRfing-macos-arm64.zip
             dist/3suRfing-windows-x86_64.msi
             dist/3suRfing-windows-x86_64.zip
-            dist/3suRfing-linux-x86_64.tar.gz
+            dist/3suRfing-linux-x86_64.AppImage
             dist/3suRfing-linux-x86_64.deb
             dist/SHA256SUMS.txt

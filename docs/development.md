@@ -61,7 +61,8 @@ bash scripts/package_linux.sh release
 ```
 
 - 支持 Wayland 与 X11（`gpui_platform` 开启 `wayland`、`x11`），系统托盘使用纯 Rust `ksni`（D-Bus StatusNotifierItem）后端。托盘初始化成功时关闭窗口最小化到托盘保持看门狗在线；失败时自动退化为关闭窗口即下线退出。原生 GNOME 桌面需安装 AppIndicator/StatusNotifier 扩展以显示托盘图标。
-- 便携包位于 `target/release/3suRfing-linux-x86_64.tar.gz`（含二进制、`3suRfing.desktop` 与 `3suRfing.png`），安装包位于 `target/release/3suRfing-linux-x86_64.deb`（由系统 `dpkg-deb` 构建）。
+- 便携包位于 `target/release/3suRfing-linux-x86_64.AppImage`（通过 `appimagetool` 构建，仅内嵌 `libxkbcommon.so.0`、`libxkbcommon-x11.so.0`、`libxcb-xkb.so.1` 三个小库；开机自启优先读取 `APPIMAGE` 环境变量），安装包位于 `target/release/3suRfing-linux-x86_64.deb`（由系统 `dpkg-deb` 构建）。
+- 本地打包 AppImage 时确保 `appimagetool` 在 `PATH` 中，或通过 `APPIMAGETOOL=/path/to/appimagetool-x86_64.AppImage bash scripts/package_linux.sh release` 指定。
 - GitHub Actions `ubuntu-22.04` 构建时通过 `ldd` 校验禁止链接 `libonnxruntime`、`libssl`/`libcrypto`、`libgtk`、`libappindicator`、`libayatana`、`libwebkit`、`libQt`。
 
 ## 调试与日志收集
@@ -96,5 +97,5 @@ bash scripts/package_linux.sh release
 - 触发条件：推送 `v*` 标签或手动 `workflow_dispatch`；按 `ref` 串行且 `cancel-in-progress: false`。
 - `verify-version`：在 `v*` 标签触发时校验标签与 `Cargo.toml` `[workspace.package] version` 的 `X.Y.Z` 主版本前缀一致；标签含 `-` 时标记 `is_prerelease=true`。
 - `build-macos` / `build-windows` / `build-linux`：完整执行 `fmt`、`clippy` 与 `test` 门禁，通过后构建发布包与依赖校验，并以 Actions Artifact 形式上传（`release-macos-arm64` / `release-windows-x86_64` / `release-linux-x86_64`）。
-- `publish`（仅推送 `refs/tags/v*` 触发，`permissions: contents: write`）：三平台全部成功后下载产物，生成不含 `dist/` 前缀的 `SHA256SUMS.txt`，原子性创建 **Draft** GitHub Release（开启 `generate_release_notes: true`，预发布标签自动设置 `prerelease: true`），包含 `3suRfing-macos-arm64.dmg`、`3suRfing-macos-arm64.zip`、`3suRfing-windows-x86_64.msi`、`3suRfing-windows-x86_64.zip`、`3suRfing-linux-x86_64.tar.gz`、`3suRfing-linux-x86_64.deb` 与 `SHA256SUMS.txt`。
+- `publish`（仅推送 `refs/tags/v*` 触发，`permissions: contents: write`）：三平台全部成功后下载产物，生成不含 `dist/` 前缀的 `SHA256SUMS.txt`，原子性创建 **Draft** GitHub Release（开启 `generate_release_notes: true`，预发布标签自动设置 `prerelease: true`），包含 `3suRfing-macos-arm64.dmg`、`3suRfing-macos-arm64.zip`、`3suRfing-windows-x86_64.msi`、`3suRfing-windows-x86_64.zip`、`3suRfing-linux-x86_64.AppImage`、`3suRfing-linux-x86_64.deb` 与 `SHA256SUMS.txt`。
 - 手动 `workflow_dispatch` 仅构建并上传 Actions Artifacts，不会创建 GitHub Release。
