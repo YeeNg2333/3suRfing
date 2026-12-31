@@ -72,12 +72,16 @@ fn main() {
     application()
         .with_assets(assets::AppAssets)
         .run(move |cx: &mut App| {
-            cx.set_quit_mode(QuitMode::Explicit);
-
             let (tray_guard, show_id, quit_id) = match build_tray_icon() {
                 Some((tray, s, q)) => (Some(tray), s, q),
                 None => (None, String::new(), String::new()),
             };
+            let quit_mode = if tray_guard.is_some() {
+                QuitMode::Explicit
+            } else {
+                QuitMode::LastWindowClosed
+            };
+            cx.set_quit_mode(quit_mode);
             cx.set_global(TrayHolder(tray_guard));
 
             cx.on_app_quit(move |_cx| {

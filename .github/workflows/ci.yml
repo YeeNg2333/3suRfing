@@ -62,7 +62,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest]
+        os: [macos-latest, windows-latest, ubuntu-22.04]
 
     env:
       CARGO_PROFILE_DEV_DEBUG: '0'
@@ -71,6 +71,25 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libfontconfig1-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libxcb1-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libxcb-render0-dev \
+            libxcb-randr0-dev \
+            libxcb-xkb-dev \
+            libx11-xcb-dev \
+            libvulkan-dev \
+            libasound2-dev
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -182,3 +201,58 @@ jobs:
         run: |
           pwsh -NoProfile -File scripts/package_msi.ps1 -Profile release -OutputMsi 3suRfing-windows-x86_64.msi
           Get-Item "3suRfing-windows-x86_64.msi" | Format-List FullName, Length
+
+  package-linux:
+    needs: [detect-changes, check]
+    if: needs.detect-changes.outputs.packaging == 'true'
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libfontconfig1-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libxcb1-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libxcb-render0-dev \
+            libxcb-randr0-dev \
+            libxcb-xkb-dev \
+            libx11-xcb-dev \
+            libvulkan-dev \
+            libasound2-dev
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build release binary
+        run: cargo build -p app --release
+
+      - name: Verify no forbidden third-party shared libraries
+        run: |
+          BIN="target/release/3suRfing"
+          ldd "$BIN"
+          FORBIDDEN='libonnxruntime|libssl|libcrypto|libgtk|libappindicator|libayatana|libwebkit|libQt'
+          if ldd "$BIN" | grep -Eq "$FORBIDDEN"; then
+            echo "ERROR: Unexpected third-party shared library dependency detected:" >&2
+            ldd "$BIN" | grep -E "$FORBIDDEN" >&2
+            exit 1
+          fi
+          ls -lh "$BIN"
+
+      - name: Package Linux tar.gz and deb
+        run: |
+          bash scripts/package_linux.sh release .
+          tar -tzf "3suRfing-linux-x86_64.tar.gz"
+          dpkg-deb -I "3suRfing-linux-x86_64.deb"
+          dpkg-deb -c "3suRfing-linux-x86_64.deb"

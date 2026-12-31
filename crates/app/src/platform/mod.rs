@@ -1,5 +1,7 @@
 //! Platform boundary for hardware-bound secret encryption and login autostart.
 
+#[cfg(target_os = "linux")]
+pub mod linux;
 #[cfg(target_os = "macos")]
 pub mod macos;
 #[cfg(target_os = "windows")]
@@ -127,6 +129,8 @@ pub fn decrypt_secret(token: &str, key: &[u8; 32]) -> Result<String, PlatformErr
     String::from_utf8(pt).map_err(|_| PlatformError::DecryptFailed)
 }
 
+#[cfg(target_os = "linux")]
+pub use linux::AUTOSTART_LABEL;
 #[cfg(target_os = "macos")]
 pub use macos::AUTOSTART_LABEL;
 #[cfg(target_os = "windows")]
@@ -142,6 +146,11 @@ pub fn read_hardware_uuid() -> Result<String, PlatformError> {
     windows::read_hardware_uuid()
 }
 
+#[cfg(target_os = "linux")]
+pub fn read_hardware_uuid() -> Result<String, PlatformError> {
+    linux::read_hardware_uuid()
+}
+
 #[cfg(target_os = "macos")]
 pub fn default_config_path() -> PathBuf {
     macos::default_config_path()
@@ -150,6 +159,11 @@ pub fn default_config_path() -> PathBuf {
 #[cfg(target_os = "windows")]
 pub fn default_config_path() -> PathBuf {
     windows::default_config_path()
+}
+
+#[cfg(target_os = "linux")]
+pub fn default_config_path() -> PathBuf {
+    linux::default_config_path()
 }
 
 pub fn default_log_path() -> PathBuf {
@@ -191,6 +205,11 @@ pub fn set_autostart(enabled: bool, executable_path: &Path) -> Result<(), Platfo
 #[cfg(target_os = "windows")]
 pub fn set_autostart(enabled: bool, executable_path: &Path) -> Result<(), PlatformError> {
     windows::set_autostart(enabled, executable_path)
+}
+
+#[cfg(target_os = "linux")]
+pub fn set_autostart(enabled: bool, executable_path: &Path) -> Result<(), PlatformError> {
+    linux::set_autostart(enabled, executable_path)
 }
 
 #[cfg(test)]
@@ -320,6 +339,51 @@ mod tests {
         macos::disable_autostart_at(&plist).expect("disable 1");
         macos::disable_autostart_at(&plist).expect("disable 2");
         assert!(!plist.exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn hardware_uuid_reads_non_empty_on_linux() {
+        let uuid = read_hardware_uuid().expect("machine-id");
+        assert!(!uuid.is_empty());
+        assert!(uuid.len() >= 16);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn xdg_autostart_desktop_idempotent_in_temp_dir() {
+        let dir = std::env::temp_dir().join(format!("3surfing_desktop_{}", std::process::id()));
+        let desktop = dir.join("3suRfing.desktop");
+        let exe = Path::new("/usr/bin/3suRfing");
+
+        linux::enable_autostart_at(&desktop, exe).expect("enable 1");
+        linux::enable_autostart_at(&desktop, exe).expect("enable 2");
+        let text = std::fs::read_to_string(&desktop).expect("read desktop");
+        assert!(text.contains("[Desktop Entry]"));
+        assert!(text.contains("Exec=/usr/bin/3suRfing"));
+        assert!(text.contains("X-GNOME-Autostart-enabled=true"));
+
+        linux::disable_autostart_at(&desktop).expect("disable 1");
+        linux::disable_autostart_at(&desktop).expect("disable 2");
+        assert!(!desktop.exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn machine_id_fallback_reads_second_path() {
+        let dir = std::env::temp_dir().join(format!("3surfing_mid_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let missing = dir.join("missing-machine-id");
+        let fallback = dir.join("dbus-machine-id");
+        std::fs::write(&fallback, "0123456789abcdef0123456789abcdef\n").expect("write fallback");
+
+        let got = linux::read_machine_id_from(&[&missing, &fallback]).expect("read fallback");
+        assert_eq!(got, "0123456789abcdef0123456789abcdef");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

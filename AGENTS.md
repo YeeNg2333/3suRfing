@@ -1,6 +1,6 @@
 # AGENTS.md
 
-`3suRfing` is a pure-Rust native desktop client for China Telecom campus network (ESurfing) authentication on macOS arm64 and Windows x86_64.
+`3suRfing` is a pure-Rust native desktop client for China Telecom campus network (ESurfing) authentication on macOS arm64, Windows x86_64, and Linux x86_64.
 
 ## Documentation pointers
 
@@ -12,7 +12,7 @@
 ## Hard guardrails
 
 - Keep the repo pure Rust with zero external runtime dylibs, JRE, WebView, or `ort`. Every `reqwest` client uses `rustls-tls`, `.no_proxy()`, and `.http1_title_case_headers()` (`StudentClient` and `TeacherClient` in `core-auth` also attach `FallbackDnsResolver`). Dropping the title-case flag breaks portal detection: campus BRAS redirect engines match `Host:` case-sensitively and silently drop requests carrying lowercase `host:`.
-- Perform system operations via native APIs or direct file I/O (IOKit/CoreFoundation on macOS, `windows-registry` on Windows). Never spawn shell/CLI subprocesses (`sh`, `cmd.exe`, `powershell.exe`, `ioreg`, `launchctl`, `schtasks.exe`, `osascript`).
+- Perform system operations via native APIs or direct file I/O (IOKit/CoreFoundation on macOS, `windows-registry` on Windows, `/etc/machine-id` and XDG desktop files on Linux). Never spawn shell/CLI subprocesses (`sh`, `cmd.exe`, `powershell.exe`, `ioreg`, `launchctl`, `schtasks.exe`, `osascript`).
 - Keep the existing `.git` directory intact; this repository uses `sha256` Git object format (requires `actions/checkout@v7` in CI).
 - Never log or print secrets: `password`, `loginKey`, `ticket`, `CDC-Checksum`, or `signature` cookie.
 - Single-account focus only; do not add multi-dialing, EasyTier tunnels, or local WebUI servers.

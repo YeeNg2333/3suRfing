@@ -1,7 +1,6 @@
 # 3suRfing
 
-纯纯的 Rust 原生跨平台*校园网*认证客户端，支持 macOS arm64 与 Windows x86_64，零外部动态库、JRE 或 WebView 依赖。
-（等功能基本完善后再推进Linux桌面端）
+纯纯的 Rust 原生跨平台*校园网*认证客户端，支持 macOS arm64、Windows x86_64 与 Linux x86_64（Wayland / X11），零外部动态库、JRE 或 WebView 依赖。
 
 > [!WARNING]
 > 为了保证项目安全，请勿在大型公共平台广泛传播，建议低调使用。
@@ -20,7 +19,7 @@ BadGhost520 [ESurfingClient C语言实现](https://github.com/BadGhost520/ESurfi
 - **双模式认证**：学生端 CCTP XML 协议（macOS 通道 `chn = 5`）与教师端 Web Portal AJAX 协议（账号以 `t` 开头自动切换，或手动选择）。
 - **离线验证码识别**：通过 `tract-onnx` 内嵌 `ddddocr` 模型（`common_old.onnx`），无需联网识别服务。
 - **单账号看门狗**：多端点连通性探测、连续两次 `302` 防抖重连、频率保护冷却、单调时钟心跳保活、退出优雅下线与崩溃恢复登出。
-- **原生桌面 UI**：基于 `gpui 0.3.0` + `tray-icon 0.29.0`，支持系统托盘、密码机器码绑定加密（AES-256-GCM）、开机自启（macOS `LaunchAgents` / Windows 注册表 `Run`）、输入框光标编辑与一键复制日志。
+- **原生桌面 UI**：基于 `gpui 0.3.0` + `tray-icon 0.29.0`，支持系统托盘（Linux 使用纯 Rust `ksni` D-Bus 后端，原生 GNOME 需安装 AppIndicator/StatusNotifier 扩展）、密码机器码绑定加密（AES-256-GCM）、开机自启（macOS `LaunchAgents` / Windows 注册表 `Run` / Linux XDG Autostart）、输入框光标编辑与一键复制日志。
 - **诊断日志**：自动追加写入 `3surfing.log`（超过 1 MiB 自动轮转为 `3surfing.log.old`），记录门户探测逐跳状态与 `portal_url` 选择、每个域名的 DNS 解析结果、本机出口 IP、错误完整原因链，以及探测全部失败时的排查提示。
 
 ## 数据与日志路径
@@ -29,6 +28,7 @@ BadGhost520 [ESurfingClient C语言实现](https://github.com/BadGhost520/ESurfi
 | --- | --- |
 | macOS | `~/Library/Application Support/3suRfing/` |
 | Windows | `%LOCALAPPDATA%\3suRfing\` |
+| Linux | `~/.config/3suRfing/` |
 
 目录下包含 `config.json`、`logout_state.json`（仅学生端在线期间存在）、`3surfing.log` 与轮转生成的 `3surfing.log.old`。
 
